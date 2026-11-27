@@ -64,6 +64,7 @@ const st = {
   chance: null,        // what NMI chance gives on this scan (the last indexing run's calibration)
   frameFound: null,    // the frame the scan file's own orientations were found in (identifyFrame)
   truth: null,         // a toy scan's own answer: { quaternions, phase } per cell
+  noise: null,         // the last noise fit (the engine forgets it with the scan)
   tuned: "",
   busy: 0,
   stop: false,
@@ -104,7 +105,7 @@ function deviceLost({ reason, message }) {
   ++st.pcRun;
   st.roiDrag = null;
   invalidateOverview();
-  for (const id of ["btn-open", "btn-example", "btn-phase", "btn-toy", "btn-fit-auto", "btn-fit-pc", "btn-fit-plane",
+  for (const id of ["btn-open", "btn-example", "btn-phase", "btn-toy", "btn-noise", "btn-fit-auto", "btn-fit-pc", "btn-fit-plane",
     "btn-simulate", "btn-sim-phase", "btn-index", "btn-tune", "btn-geo-undo", "btn-geo-file", "btn-geo-plane",
     "btn-roi", "btn-roi-clear", "pat-live", "file-scan", "file-phase", "file-ang", "bin-choices", "btn-stop"]) $(id).disabled = true;
   for (const control of document.querySelectorAll(".panel .fields input, .panel .fields select, .panel .tri input, #phases input, #phases button, #btn-add-ang")) control.disabled = true;
@@ -261,7 +262,7 @@ function afterSettings(keys) {
   showSweeps();
   showStage();
   const groups = new Set(keys.map(groupOf));
-  if (["nlpar", "bgstatic", "bgdynamic", "clahe", "bandpass", "mask", "master", "resolution"].some((g) => groups.has(g)) || keys.some((k) => LIVE_KEYS.has(k))) {
+  if (["noise", "nlpar", "bgstatic", "bgdynamic", "clahe", "bandpass", "mask", "master", "resolution"].some((g) => groups.has(g)) || keys.some((k) => LIVE_KEYS.has(k))) {
     st.live.clear();
     showAngle();
     showCell();
@@ -457,12 +458,14 @@ function acceptText() {
 function showStage() {
   const s = st.settings;
   const sel = $("pat-stage");
-  const bg = sel.querySelector('[value="background"]'), avg = sel.querySelector('[value="averaged"]');
+  const bg = sel.querySelector('[value="background"]'), avg = sel.querySelector('[value="averaged"]'), nz = sel.querySelector('[value="noise"]');
   bg.disabled = s.static_background === "none";
   bg.textContent = s.static_background === "none" ? "background (none)" : "background";
+  nz.disabled = !st.noise;
+  nz.textContent = st.noise ? "noise" : "noise (no fit)";
   avg.disabled = !s.nlpar;
   avg.textContent = s.nlpar ? "averaged" : "averaged (off)";
-  if ((st.stage === "averaged" && !s.nlpar) || (st.stage === "background" && s.static_background === "none")) st.stage = "filtered";
+  if ((st.stage === "averaged" && !s.nlpar) || (st.stage === "background" && s.static_background === "none") || (st.stage === "noise" && !st.noise)) st.stage = "filtered";
   sel.value = st.stage;
   if (!s.nlpar) showKv($("nlpar-readout"), []);
 }
@@ -498,6 +501,8 @@ function afterOpen(roi = null) {
   const s = st.ze.scan;
   st.scan = s;
   st.truth = null;
+  st.noise = null;
+  showNoise();
   st.results = null;
   st.frameFound = null;
   showFrame();
@@ -1539,7 +1544,7 @@ async function showCell() {
     showNlpar(exp.nlpar);
     const win = `${2 * s.nlpar_radius + 1} × ${2 * s.nlpar_radius + 1}${s.nlpar_iterations > 1 ? `, ${s.nlpar_iterations} passes` : ""}`;
     // (what the stage's name does not say: the averaging's window)
-    $("pat-exp-cap").textContent = stage === "averaged" ? win : stage === "filtered" && s.nlpar ? `averaged ${win}` : stage === "background" ? (s.static_background === "file" ? "the file's" : `the average of ${s.static_patterns}`) : "";
+    $("pat-exp-cap").textContent = stage === "averaged" ? win : stage === "filtered" && s.nlpar ? `averaged ${win}` : stage === "background" ? (s.static_background === "file" ? "the file's" : `the average of ${s.static_patterns}`) : stage === "noise" ? "variance / line" : "";
     const facts = [];
     $("pat-cell").textContent = `row ${Math.floor(cell / cols)}, col ${cell % cols}`;
     $("pat-cell").title = `map cell ${cell}; shown at ${h} × ${w}`;
@@ -1994,6 +1999,7 @@ function setRoi(set) {
 function updateEnabled() {
   const ready = !!st.scan && st.ze.phases.length > 0;
   for (const id of ["btn-fit-auto", "btn-fit-pc", "btn-fit-plane", "btn-index", "btn-tune"]) $(id).disabled = !ready || st.gpuLost;
+  $("btn-noise").disabled = !st.scan || st.gpuLost;
   const canExport = st.results && (!st.gpuLost || st.results.phase.some((phase) => phase >= 0));
   for (const b of document.querySelectorAll(".needs-results")) b.disabled = !canExport;
   // (an .h5oina is made from the acquisition it was opened from, read again: not after a lost device)
@@ -2068,6 +2074,24 @@ async function takeFiles(files) {
     log(`project ${projects[0].name}: ${taken} taken`);
     if (!st.busy) status(`${projects[0].name}: ${taken} taken`);
   }
+}
+
+/** The detector's noise, measured from the scan: a and b take the line. */
+async function fitNoise() {
+  await busy("measuring the noise…", async () => {
+    st.noise = await st.ze.fitNoise();
+    afterSettings(["noise_a", "noise_b"]);
+    showNoise();
+  });
+}
+
+/** The last noise fit, as name and value rows. */
+function showNoise() {
+  const r = st.noise;
+  if (!r) { showKv($("noise-readout"), []); return; }
+  const g = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toPrecision(3));
+  showKv($("noise-readout"), [["var", `${g(r.a)} μ ${r.b < 0 ? "−" : "+"} ${g(Math.abs(r.b))}`, "wide"], ["μ", `${g(r.lo)} – ${g(r.hi)}`],
+    ["quads", `${r.used} / ${r.quads}`], ["row σ", g(r.rowSd)], ["col σ", g(r.colSd)], ["corr x", r.corrX.toFixed(3)], ["corr y", r.corrY.toFixed(3)]]);
 }
 
 /** A toy scan from the phases loaded: the engine makes it and hands back its answer. */
@@ -2388,6 +2412,7 @@ function updateWiring() {
   });
   $("btn-example").addEventListener("click", loadExample);
   $("btn-toy").addEventListener("click", makeToy);
+  $("btn-noise").addEventListener("click", fitNoise);
   $("bin-choices").addEventListener("change", (e) => applySetting("binning", +e.target.value));
   $("btn-phase").addEventListener("click", () => $("file-phase").click());
   $("btn-cif").addEventListener("click", () => $("file-cif").click());

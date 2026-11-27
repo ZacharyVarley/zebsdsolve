@@ -50,6 +50,12 @@ export const FIELDS = {
       options: [["none", "nothing"], ["scores", "final scores"], ["refine", "refine + scores"]],
       hint: "Which stages use the stored detector pixels after a reduced-resolution search. Set Reduce by to 1 to use the stored pixels for search, refinement and scoring." },
   ],
+  noise: [
+    { key: "noise_a", label: "a", type: "num", step: 0.001, min: 0, hint: "The noise of a stored pixel against its mean: variance = a × mean + b, in the levels the scan stores. a is the shot noise's: the levels one electron's worth of signal makes. Fit noise measures it from the scan." },
+    { key: "noise_b", label: "b", type: "num", step: 0.1, hint: "The rest of the noise's variance: read noise and quantization, less a × the camera's offset (an offset below the signal makes it negative)." },
+    { key: "anscombe", label: "Anscombe", type: "bool", when: (s) => s.noise_a > 0, hint: "The generalized Anscombe transform: every pattern, as it is read, becomes 2/a √(a z + 3a²/8 + b), whose noise is the same in every pixel. The averaging, the backgrounds, the filters and the correlation then work on it. It weighs pixels by what they tell where a detector's noise is mostly shot noise and its patterns' brightness varies much; with a and b at 0, nothing." },
+    { key: "noise_quads", label: "quads", type: "int", min: 8, max: 65536, hint: "Quads of neighbouring patterns the noise is measured on: three side by side along a map row and the middle's neighbour in the next row, on a lattice over the map; the more alike half is used. Fewer for large patterns." },
+  ],
   nlpar: [
     { key: "nlpar", label: "NLPAR", type: "bool", hint: "Before every filter: replace each pattern by a weighted mean of itself and its neighbours in the map. A neighbour weighs as much as it looks like the same pattern under other noise (Brewick, Wright and Rowenhorst 2019). As the settings below stand, this is the published method: one averaging over 7 × 7 cells at λ 0.7. The pattern view shows the result, and in its corner which neighbours went into it." },
     { key: "nlpar_lambda", label: "λ", type: "num", step: 0.05, min: 0.05, hint: "How fast a neighbour's weight falls once it differs by more than noise explains: exp(−d / λ²), d in standard deviations of what noise alone gives. Smaller: only near-identical neighbours count. Below: how much noise the selected pattern's average keeps." },

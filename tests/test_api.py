@@ -603,6 +603,27 @@ def main():
         k = np.polyfit(a, b, 1)
         affine.append(np.abs(b - np.polyval(k, a)).max() < 1e-4 * np.abs(b).max())
     mixed = 1 - float(np.mean(affine))
+    # the detector's noise measured from the scan, against the camera that made it; then the
+    # generalized Anscombe transform: indexed as well, and the averaged view back in stored levels
+    s.synthesize(toy_counts=10, toy_gain=2, toy_bias=0, toy_read_noise=3, toy_row_noise=1, toy_bits=0, toy_spot=0)
+    nz = s.fit_noise()
+    noise_ok = abs(nz["a"] - 2) < 0.1 and abs(nz["b"] - 10) < 1 and abs(nz["row_sd"] - 1) < 0.15 and nz["col_sd"] < 0.2 and abs(nz["corr_x"]) < 0.03
+    set_ab = (s.settings["noise_a"], s.settings["noise_b"])
+    s.configure(anscombe=True, nlpar=True)
+    ra = s.index()
+    oka = ra["phase"].ravel() == toy["phase"].ravel()
+    da = np.full(oka.size, np.nan)
+    for k in (0, 1):
+        mk = oka & (ra["phase"].ravel() == k)
+        da[mk] = np.degrees(s.disorientation(ra["quaternions"].reshape(-1, 4)[mk], toy["quaternions"].reshape(-1, 4)[mk], phase=k))
+    level = np.mean([s.pattern(c, processed="averaged").mean() / s.pattern(c, processed=False).mean() for c in range(0, 560, 37)])
+    noise_map = s.pattern(0, processed="noise")
+    s.configure(anscombe=False, nlpar=False, toy_gain=1, toy_read_noise=0, toy_row_noise=0)
+    check("the detector's noise is measured from the scan, and the patterns indexed through the Anscombe transform",
+          noise_ok and set_ab == (round(nz["a"], 4 - int(np.floor(np.log10(nz["a"]))) - 1), set_ab[1]) and oka.mean() > 0.97 and np.nanmedian(da) < 0.3
+          and abs(level - 1) < 0.02 and 0.8 < np.median(noise_map[noise_map > 0]) < 1.2,
+          f"variance {nz['a']:.3f} × mean + {nz['b']:.2f} (made with 2 and 9, rows' offsets 1: {nz['row_sd']:.2f}); through the transform: phase right for "
+          f"{100 * oka.mean():.1f} %, median {np.nanmedian(da):.3f}°; the averaged view's level {level:.4f} × the stored one's")
     s.synthesize(toy_counts=20, toy_spot=0)
     check("a toy camera records with its gain, bias, read and row noise and bit depth; a spot mixes the grains at their boundaries",
           cam_kind == ("uint16", True) and 0.85 < cam_var < 1.15 and 0.7 < row_var < 1.3 and np.array_equal(spot["quaternions"], toy["quaternions"]) and 0.05 < mixed < 0.6,

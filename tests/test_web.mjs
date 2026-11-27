@@ -509,6 +509,28 @@ try {
     const out = { enabled, rows: scan.rows, cols: scan.cols, meta, said, median: +(/median ([\\d.]+)°/.exec(said) || [0, 99])[1] };
     return out;`);
   check("a toy scan can be made from the masters and indexed against its answer", toy.enabled && toy.rows === 24 && toy.cols === 32 && /toy scan, seed 3/.test(toy.meta) && toy.median < 0.5, `${toy.meta}; ${toy.said}`);
+  // its noise measured from the scan (counted electrons: variance = mean), shown, and the patterns
+  // read through the Anscombe transform
+  const noise = await evaluate(`
+    document.getElementById("tab-patterns").click();
+    ${job("btn-noise")}
+    const s = window.ze.settings;
+    const kv = [...document.querySelectorAll("#noise-readout dt")].map((d) => d.textContent).join(" ");
+    const sel = document.getElementById("pat-stage");
+    const offered = !sel.querySelector('[value="noise"]').disabled;
+    const box = document.querySelector('.field[data-key="anscombe"] input');
+    box.checked = true;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 300));
+    const on = window.ze.settings.anscombe;
+    const pat = await window.ze.pattern(5, "filtered");
+    box.checked = false;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 300));
+    return { a: s.noise_a, b: s.noise_b, kv, offered, on, finite: pat.every(Number.isFinite), off: !window.ze.settings.anscombe };`);
+  check("the noise is measured from the scan and the patterns read through the Anscombe transform",
+    Math.abs(noise.a - 1) < 0.1 && Math.abs(noise.b) < 1 && /var/.test(noise.kv) && /row σ/.test(noise.kv) && noise.offered && noise.on && noise.finite && noise.off,
+    `variance ${noise.a} × mean + ${noise.b} (counted electrons: 1 and 0); ${noise.kv}`);
   // back to the example for what follows
   await evaluate(`${job("btn-example")} return 1;`);
   await evaluate(`${job("btn-index")} return 1;`);

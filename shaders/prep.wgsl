@@ -1,7 +1,8 @@
 // Pattern preprocessing on a batch of images [n][h][w] of f32 (after common.wgsl). The same
 // kernels filter experimental patterns and, as two images, a master pattern's hemispheres.
 //
-//   load         stored pixels (8 or 16 bit integers or f32, packed in words) → f32
+//   load         stored pixels (8 or 16 bit integers or f32, packed in words) → f32, through
+//                the generalized Anscombe transform when it is asked for (noise.zig)
 //   background   subtract a static background image
 //   blur_rows, blur_cols   separable Gaussian, renormalized at the edges
 //   box_sum, coarse_rows, coarse_cols, spread_rows, spread_cols   the same blur for a wide
@@ -36,7 +37,8 @@ struct PrepP {
     cpad: u32,
     pad2: u32,
     // blur: 1 / (2 σ²); CLAHE: clip limit (multiples of the mean count per level); wide blur:
-    // 1 / (2 σ²) of the Gaussian that spreads the coarse grid back over the pixels
+    // 1 / (2 σ²) of the Gaussian that spreads the coarse grid back over the pixels; load: 1
+    // for the generalized Anscombe transform, its a and b
     k: vec4<f32>,
     // mask centre (row, col), squared radius in pixels (≤ 0: none)
     mask: vec4<f32>,
@@ -65,6 +67,10 @@ fn load(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
         v = f32((raw[tid >> 1u] >> ((tid & 1u) * 16u)) & 0xffffu);
     } else {
         v = bitcast<f32>(raw[tid]);
+    }
+    if (pp.k.x > 0.5 && pp.k.y > 0.0) {
+        let a = pp.k.y;
+        v = 2.0 / a * sqrt(max(a * v + 0.375 * a * a + pp.k.z, 0.0));
     }
     img[tid] = v;
 }

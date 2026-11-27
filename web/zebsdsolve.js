@@ -414,7 +414,7 @@ const SYNC_EXPORTS = new Set(["ze_alloc", "ze_free", "ze_version", "ze_create", 
   "ze_index_status", "ze_tune_begin", "ze_tune_report", "ze_pixel_angle", "ze_lattice", "ze_sweep", "ze_pc_level_count", "ze_pc_level", "ze_pc_level_scores", "ze_pc_level_ballots",
   "ze_gpu_counts", "ze_profile", "ze_profile_report", "ze_compile_wgsl", "ze_plane_points",
   "ze_sim_read_cif", "ze_sim_set_crystal", "ze_sim_edit_crystal", "ze_sim_crystal", "ze_sim_sheets", "ze_sim_add_phase", "ze_sim_npz",
-  "ze_cell_info", "ze_sim_energy"]);
+  "ze_cell_info", "ze_sim_energy", "ze_noise_curve"]);
 
 // Struct layouts (src/engine.zig, geometry.zig, pcfit.zig, planefit.zig): [name, type, byte offset].
 const SCAN = [["rows", "u32", 0], ["cols", "u32", 4], ["patH", "u32", 8], ["patW", "u32", 12], ["pixel", "u32", 16],
@@ -439,6 +439,9 @@ const PLANE_POINT_SIZE = 72;
 const PC_RESULT = [["pc", "f64x3", 0], ["start", "f64x3", 24], ["score", "f64", 48], ["startScore", "f64", 56],
   ["nPatterns", "u32", 64], ["nCandidates", "u32", 68], ["levels", "u32", 72], ["atBorder", "bool", 76]];
 const PC_RESULT_SIZE = 80;
+const NOISE_REPORT = [["a", "f64", 0], ["b", "f64", 8], ["rowSd", "f64", 16], ["colSd", "f64", 24], ["rowExcess", "f64", 32], ["colExcess", "f64", 40],
+  ["corrX", "f64", 48], ["corrY", "f64", 56], ["lo", "f64", 64], ["hi", "f64", 72], ["quads", "u32", 80], ["used", "u32", 84], ["bins", "u32", 88]];
+const NOISE_REPORT_SIZE = 96;
 const SIM_SUMMARY = [["nK", "u32", 0], ["nSites", "u32", 4], ["nG", "u32", 8], ["nBins", "u32", 12], ["nBinsRun", "u32", 16], ["maxBeams", "u32", 20],
   ["failed", "u32", 24], ["stopped", "bool", 28], ["halfw", "u32", 32], ["rank", "u32", 36], ["maxWeak", "u32", 40], ["overflow", "u32", 44], ["lastChange", "f64", 48]];
 const SIM_SUMMARY_SIZE = 56;
@@ -776,14 +779,16 @@ export class Zebsdsolve {
   /** One pattern (map cell, row-major) as Float32Array(h·w), at the reduced size or (full) the
    *  stored one. `stage`: "filtered" (or true), as it is indexed: averaged with its neighbours
    *  when the nlpar setting is on, then filtered; "stored" (or false), as it is stored;
-   *  "averaged", averaged with its neighbours and not filtered; "background", not the cell's
+   *  "averaged", averaged with its neighbours and not filtered (in stored levels: with the
+   *  anscombe setting, by the transform's exact unbiased inverse); "background", not the cell's
    *  pattern but the static background subtracted from every pattern (an error when the
-   *  static_background setting subtracts none). */
+   *  static_background setting subtracts none); "noise", not a pattern but each detector
+   *  pixel's noise against the line fitNoise measured (an error before one). */
   pattern(cell, stage = true, full = false) {
     return this._serial(() => this._frame(async (f) => {
       const [h, w] = this.shape(full);
       const p = f.alloc(h * w * 4);
-      const k = stage === "background" ? 3 : stage === "averaged" ? 2 : stage === "stored" || !stage ? 0 : 1;
+      const k = stage === "noise" ? 4 : stage === "background" ? 3 : stage === "averaged" ? 2 : stage === "stored" || !stage ? 0 : 1;
       this._check(await this.x.ze_pattern(this.e, BigInt(cell), k, full ? 1 : 0, p, h * w), "pattern");
       const out = new Float32Array(this.mem, p, h * w).slice();
       // what the averaging did to it, kept with it (another pattern() replaces the engine's)
@@ -1066,6 +1071,23 @@ export class Zebsdsolve {
   // ── fits ──
 
   /** Fit the pattern centre by the voting search; the geometry takes the result. */
+  /** Measure the detector's noise from the scan (quads of neighbouring patterns, the noise_quads
+   *  setting): the noise_a and noise_b settings take the line variance = a × mean + b. Returns
+   *  { a, b, rowSd, colSd, rowExcess, colExcess, corrX, corrY, lo, hi, quads, used, curve },
+   *  curve a Float32Array of (mean, variance, pixels) per bin. */
+  fitNoise() {
+    return this._serial(() => this._frame(async (f) => {
+      const p = f.alloc(NOISE_REPORT_SIZE);
+      this._check(await this.x.ze_fit_noise(this.e, p), "fit_noise");
+      const r = this._read(NOISE_REPORT, p);
+      const n = this.x.ze_noise_curve(this.e, 0, 0);
+      const cp = f.alloc(n * 4);
+      this.x.ze_noise_curve(this.e, cp, n);
+      r.curve = new Float32Array(this.mem, cp, n).slice();
+      return r;
+    }));
+  }
+
   fitPc() {
     return this._serial(() => this._frame(async (f) => {
       const p = f.alloc(PC_RESULT_SIZE);

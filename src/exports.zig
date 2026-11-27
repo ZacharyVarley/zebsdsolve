@@ -16,6 +16,7 @@ const pcfit = @import("pcfit.zig");
 const planefit = @import("planefit.zig");
 const output = @import("output.zig");
 const convention = @import("convention.zig");
+const noise = @import("noise.zig");
 
 const Engine = engine.Engine;
 
@@ -407,9 +408,11 @@ export fn ze_pattern_shape(e: *Engine, full: u32, out: *[2]u32) i32 {
 /// stage of the pipeline: `processed` 0 as it is stored, 1 as it is indexed (averaged with its
 /// neighbours when settings.nlpar, then filtered), 2 averaged with its neighbours and not
 /// filtered; 3 not the cell's pattern but the static background subtracted from every pattern
-/// (settings.static_background; an error when none is).
+/// (settings.static_background; an error when none is); 4 not a pattern but each detector
+/// pixel's noise against the last noise fit's line (an error before one). With
+/// settings.anscombe, 2 comes back in stored levels by the exact unbiased inverse.
 export fn ze_pattern(e: *Engine, cell: u64, processed: u32, full: u32, out: [*]f32, len: usize) i32 {
-    if (processed > 3) return failed(e, "pattern", error.UnknownKind);
+    if (processed > 4) return failed(e, "pattern", error.UnknownKind);
     e.pattern(cell, @enumFromInt(processed), e.viewLevel(full != 0), out[0..len]) catch |err| return failed(e, "pattern", err);
     return 0;
 }
@@ -473,6 +476,21 @@ export fn ze_simulate(e: *Engine, phase: u32, cells: [*]const u64, quats: [*]con
 }
 
 // ── fits ──
+
+/// Measure the detector's noise from the scan (Engine.fitNoise): settings noise_a and noise_b
+/// take the line.
+export fn ze_fit_noise(e: *Engine, out: *noise.Report) i32 {
+    out.* = e.fitNoise() catch |err| return failed(e, "fit_noise", err);
+    return 0;
+}
+
+/// The last noise fit's curve, (mean, variance, pixels) per bin, into `out` when `cap` holds it;
+/// returns how many floats (0: no fit yet).
+export fn ze_noise_curve(e: *Engine, out: ?[*]f32, cap: usize) u32 {
+    const c = e.noiseCurve() orelse return 0;
+    if (out) |o| if (cap >= c.len) @memcpy(o[0..c.len], c);
+    return @intCast(c.len);
+}
 
 /// Fit the pattern centre by the search of settings pc_*; the geometry takes the result.
 export fn ze_fit_pc(e: *Engine, out: *pcfit.Result) i32 {

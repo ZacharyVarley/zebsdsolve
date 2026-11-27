@@ -45,6 +45,14 @@ class PcResult(ctypes.Structure):
     ]
 
 
+class NoiseReport(ctypes.Structure):
+    _fields_ = [
+        ("a", F64), ("b", F64), ("row_sd", F64), ("col_sd", F64), ("row_excess", F64), ("col_excess", F64),
+        ("corr_x", F64), ("corr_y", F64), ("lo", F64), ("hi", F64),
+        ("quads", U32), ("used", U32), ("bins", U32), ("_pad", U32),
+    ]
+
+
 class PlaneResult(ctypes.Structure):
     _fields_ = [
         ("plane", F64 * 12), ("pc", F64 * 3), ("start_pc", F64 * 3), ("rot", F64 * 3),
@@ -127,6 +135,8 @@ _SIGS = {
     "ze_pattern_stats": ([P, u64p, SZ, f32p, SZ], I32),
     "ze_simulate": ([P, U32, u64p, f32p, SZ, U32, f32p, SZ], I32),
     "ze_fit_pc": ([P, ctypes.POINTER(PcResult)], I32),
+    "ze_fit_noise": ([P, ctypes.POINTER(NoiseReport)], I32),
+    "ze_noise_curve": ([P, f32p, SZ], U32),
     "ze_pc_scores": ([P, u32p, f64p, SZ, f32p, SZ], I32),
     "ze_pc_level_count": ([P], U32),
     "ze_pc_level": ([P, U32, u32p, u32p, f64p, SZ, f32p, SZ, u32p, f32p, SZ], I32),

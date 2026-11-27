@@ -51,6 +51,9 @@ pub const Options = struct {
     mask: [3]f32 = .{ 0, 0, 0 },
     /// finish with zero mean and unit norm under the mask (off: the filtered values as they are)
     normalize: bool = true,
+    /// the generalized Anscombe transform's a and b at these images' size, applied as they are
+    /// unpacked (noise.zig; null: none)
+    anscombe: ?[2]f32 = null,
 };
 
 pub const Prep = struct {
@@ -259,15 +262,17 @@ pub const Prep = struct {
         g.dispatch(self.msPipe("gradient"), f[0], f[1], 1, &.{ g.uniform(0, std.mem.asBytes(&p)), img.at(1), out.at(4) });
     }
 
-    /// Record: unpack the n patterns of h × w in `raw` (pixel: 0 u8, 1 u16, 2 f32) into `dst`.
-    pub fn load(self: *Prep, raw: Buf, n: u32, h: u32, w: u32, pixel: u32, dst: Buf) void {
-        const p: P = .{ .n = n, .h = h, .w = w, .pixel = pixel };
+    /// Record: unpack the n patterns of h × w in `raw` (pixel: 0 u8, 1 u16, 2 f32) into `dst`,
+    /// through the generalized Anscombe transform of (a, b) when `anscombe` is given.
+    pub fn load(self: *Prep, raw: Buf, n: u32, h: u32, w: u32, pixel: u32, anscombe: ?[2]f32, dst: Buf) void {
+        var p: P = .{ .n = n, .h = h, .w = w, .pixel = pixel };
+        if (anscombe) |ab| p.k = .{ 1, ab[0], ab[1], 0 };
         self.perPixel("load", p, &.{ raw.at(1), dst.at(2) });
     }
 
     /// Record: unpack the patterns as `load` does, then the filter chain on them.
     pub fn run(self: *Prep, raw: Buf, n: u32, h: u32, w: u32, pixel: u32, o: Options, dst: Buf) void {
-        self.load(raw, n, h, w, pixel, dst);
+        self.load(raw, n, h, w, pixel, o.anscombe, dst);
         self.filter(dst, n, h, w, o);
     }
 };

@@ -133,6 +133,28 @@ pub const Settings = struct {
     ///   refine  the refinement too (and the pose fit, which is one)
     full_resolution: FullResolution = .none,
 
+    // ── the detector's noise ──
+    /// The noise of a stored pixel against its mean: variance = noise_a × mean + noise_b, in the
+    /// levels the scan stores. Shot noise makes the first term (noise_a is the levels an
+    /// electron's worth of signal makes, times the screen's and camera's own excess); read
+    /// noise, quantization and a camera's offset the second (an offset d below the signal
+    /// makes it −noise_a × d). Measured from the scan by Engine.fitNoise, or set by hand; 0
+    /// and 0: not known.
+    noise_a: f64 = 0,
+    noise_b: f64 = 0,
+    /// The generalized Anscombe transform (Murtagh, Starck and Bijaoui 1995): every pattern, as
+    /// it is read, becomes 2 / a × √(a z + 3a² / 8 + b) (a, b: noise_a and noise_b, divided by
+    /// the pixels a reduced pixel averages), whose noise is the same in every pixel whatever
+    /// its mean. The averaging, the backgrounds, the filters and the correlation then work on
+    /// it: the correlation weighs every pixel by what it tells, where on the patterns as stored
+    /// a bright pixel's larger noise counts for as much as a dark pixel's signal. Nothing
+    /// without noise_a above 0.
+    anscombe: bool = false,
+    /// Quads of patterns the noise is measured on (fitNoise): three side by side along a map
+    /// row and the middle's neighbour in the next row, their middles on a lattice over the
+    /// map; fewer for large patterns.
+    noise_quads: u32 = 512,
+
     // ── averaging with neighbours (before every filter) ──
     /// Non-local pattern averaging (NLPAR; Brewick, Wright and Rowenhorst 2019): each pattern
     /// is replaced by a weighted mean of itself and its neighbours in the map, a neighbour
@@ -462,6 +484,7 @@ pub const Settings = struct {
         if (!(self.toy_spot >= 0 and self.toy_spot <= 16) or !(self.toy_brightness_spread >= 0 and self.toy_brightness_spread <= 2)) return error.BadSetting;
         if (!(self.toy_psf >= 0 and self.toy_psf <= 10) or !(self.toy_gain > 0 and self.toy_gain <= 1e4) or !(@abs(self.toy_bias) <= 1e6)) return error.BadSetting;
         if (!(self.toy_row_noise >= 0 and self.toy_row_noise <= 1e6) or !(self.toy_read_noise >= 0 and self.toy_read_noise <= 1e6) or self.toy_bits > 16) return error.BadSetting;
+        if (!(self.noise_a >= 0 and self.noise_a <= 1e9) or !(@abs(self.noise_b) <= 1e12) or self.noise_quads < 8 or self.noise_quads > 65536) return error.BadSetting;
         if (self.pc_top_k < 1 or self.pc_top_k > 256 or !(self.pc_gate >= 0 and self.pc_gate <= 1) or !(self.pc_kde_sigma > 0 and self.pc_kde_sigma <= 1) or !(self.pc_inlier_radius > 0) or self.pc_nms > 9) return error.BadSetting;
         if (self.nmi_bins < 2 or self.nmi_bins > 32) return error.BadSetting;
         if (self.batch < 1 or self.batch > 4096) return error.BadSetting;

@@ -313,12 +313,14 @@ class Solver:
         """One pattern as float32 (h, w), at the reduced size (the `binning` setting) or (`full`)
         the stored one. `processed`: True, as it is indexed (averaged with its neighbours when
         `nlpar` is on, then filtered); False, as it is stored; "averaged", averaged with its
-        neighbours and not filtered; "background", not the cell's pattern but the static
-        background subtracted from every pattern (an error when `static_background` subtracts
-        none)."""
+        neighbours and not filtered (in stored levels: with `anscombe` on, by the transform's exact
+        unbiased inverse); "background", not the cell's pattern but the static background
+        subtracted from every pattern (an error when `static_background` subtracts none);
+        "noise", not a pattern but each detector pixel's noise against the line the last
+        `fit_noise` measured (1: as the line says; 0: not measured)."""
         h, w = self.shape(full)
         out = np.empty(h * w, np.float32)
-        stage = {"averaged": 2, "background": 3}.get(processed, None) if isinstance(processed, str) else None
+        stage = {"averaged": 2, "background": 3, "noise": 4}.get(processed, None) if isinstance(processed, str) else None
         if stage is None:
             stage = int(bool(processed))
         self._check(self._lib.ze_pattern(self._e, int(cell), stage, int(full), _ptr(out, _n.f32p), out.size), "pattern")
@@ -437,6 +439,28 @@ class Solver:
         return {
             "pc": list(r.pc), "start": list(r.start), "score": r.score, "start_score": r.start_score,
             "n_patterns": r.n_patterns, "n_candidates": r.n_candidates, "levels": r.levels, "at_border": bool(r.at_border),
+        }
+
+    def fit_noise(self):
+        """Measure the detector's noise from the scan: quads of patterns, three side by side along a
+        map row and the middle's neighbour in the next row (settings `noise_quads`, on a lattice
+        over the map), the more alike half, inside the mask. The settings `noise_a` and `noise_b` take the line variance = a × mean + b (stored
+        levels), which the generalized Anscombe transform (`anscombe`) works with. Returns a dict:
+        a, b; row_sd and col_sd, the offset each row (column) of a pattern shares beyond what its
+        pixels' noise gives; row_excess, col_excess, how many times more the rows' (columns')
+        means vary than independent pixels would make them; corr_x, corr_y, the noise's
+        correlation with the next pixel along a row (column); range, the means the line was
+        fitted over; quads, used; curve (bins, 3): mean, variance, pixels per bin. The pattern
+        view "noise" shows each detector pixel's noise against the line."""
+        r = _n.NoiseReport()
+        self._check(self._lib.ze_fit_noise(self._e, ctypes.byref(r)), "fit_noise")
+        n = self._lib.ze_noise_curve(self._e, None, 0)
+        curve = np.empty(n, np.float32)
+        self._lib.ze_noise_curve(self._e, _ptr(curve, _n.f32p), n)
+        return {
+            "a": r.a, "b": r.b, "row_sd": r.row_sd, "col_sd": r.col_sd, "row_excess": r.row_excess, "col_excess": r.col_excess,
+            "corr_x": r.corr_x, "corr_y": r.corr_y, "range": (r.lo, r.hi), "quads": r.quads, "used": r.used,
+            "curve": curve.reshape(-1, 3),
         }
 
     def pc_scores(self):

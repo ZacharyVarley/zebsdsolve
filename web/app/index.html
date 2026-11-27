@@ -107,6 +107,12 @@
             </label>
           </div>
           <dl class="kv" id="res-readout"></dl>
+          <h4>Noise</h4>
+          <div class="fields pstep" data-group="noise"></div>
+          <div class="row">
+            <button type="button" class="act" id="btn-noise" disabled title="Measure the detector's noise from the scan: quads of neighbouring patterns, the middle one's second difference against their mean. a and b take the line variance = a × mean + b; the pattern view's “noise” shows each detector pixel's noise against it">Fit noise</button>
+          </div>
+          <dl class="kv" id="noise-readout" title="The last noise fit: the line, the means it was fitted over; the offset each row and each column of a pattern shares beyond its pixels' noise; the noise's correlation with the next pixel along a row and a column; the quads used"></dl>
           <h4>NLPAR</h4>
           <div class="fields pstep" data-group="nlpar"></div>
           <dl class="kv" id="nlpar-readout" title="The selected pattern: its noise as stored and the share left after averaging; the share of its average that is the pattern itself; the neighbours that hold over 1 % of it"></dl>
@@ -469,9 +475,10 @@
         </div>
         <div class="pats" id="pats">
           <figure><div class="well"><canvas id="pat-exp" width="1" height="1"></canvas><svg id="pat-over" class="over"></svg><canvas id="pat-shares" class="inset" width="1" height="1" hidden title="How much of each stored pattern around it this average holds: the map cells around the selected one, itself in the middle; brighter, more"></canvas></div>
-            <figcaption class="pick"><select id="pat-stage" title="How far along its preparation the pattern is shown: as the file stores it; the static background subtracted from every pattern (when one is); averaged with its neighbours, before any filter (when NLPAR is on); filtered, as it is indexed">
+            <figcaption class="pick"><select id="pat-stage" title="How far along its preparation the pattern is shown: as the file stores it; the static background subtracted from every pattern (when one is); each detector pixel's noise against the noise fit's line (after one); averaged with its neighbours, before any filter (when NLPAR is on); filtered, as it is indexed">
               <option value="stored">as stored</option>
               <option value="background">background</option>
+              <option value="noise">noise</option>
               <option value="averaged">averaged</option>
               <option value="filtered">filtered</option>
             </select><span id="pat-exp-cap"></span></figcaption></figure>

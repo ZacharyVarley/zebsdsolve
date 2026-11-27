@@ -39,6 +39,7 @@ const crystal_mod = @import("sim/crystal.zig");
 const simulate_mod = @import("simulate.zig");
 const convention_mod = @import("convention.zig");
 const toy_mod = @import("toy.zig");
+const noise_mod = @import("noise.zig");
 
 const Gpu = gpu_mod.Gpu;
 const Buf = gpu_mod.Buf;
@@ -150,6 +151,8 @@ const BgKey = struct {
     kind: settings_mod.Static,
     n: u32,
     bin: f64,
+    /// the generalized Anscombe transform it went through (0, 0: none)
+    anscombe: [2]f32,
 };
 
 /// A dictionary of one grid, with what was learned of it.
@@ -594,6 +597,13 @@ pub const Engine = struct {
     /// shares of the stored patterns around it (`nl_view_side`² of them; 0: it was not averaged)
     nl_view: NlparSummary = .{ .noise = 0, .left = 1, .own = 1 },
     nl_view_shares: []f32 = &.{},
+    /// the last noise fit (fitNoise): its numbers, its curve, each stored pixel's noise against
+    /// the line; and the exact unbiased inverse for the (a, b) last asked of it
+    noise_report: noise_mod.Report = .{},
+    noise_fitted: bool = false,
+    noise_curve: [noise_mod.BINS * 3]f32 = @splat(0),
+    noise_map: []f32 = &.{},
+    noise_inverse: ?struct { ab: [2]f32, inv: noise_mod.Inverse } = null,
     nl_view_side: u32 = 0,
     /// the cells of the batch after the one being indexed, and what the host has ready of them
     /// by the time the device is done with this one: the cells read (`ahead_cells`), their
@@ -682,6 +692,7 @@ pub const Engine = struct {
         gpa.free(self.nl_shares);
         gpa.free(self.nl_where);
         gpa.free(self.nl_view_shares);
+        gpa.free(self.noise_map);
         for (self.peaks.items) |*b| self.g.release(b);
         self.peaks.deinit(gpa);
         for (0..2) |k| inline for (.{ "raw", "pats", "items_gpu", "bg_gpu" }) |f| self.g.release(&@field(self, f)[k]);
@@ -776,6 +787,9 @@ pub const Engine = struct {
         self.avg_n = 0;
         self.bg_key = .{ null, null };
         self.told_no_background = false;
+        self.gpa.free(self.noise_map);
+        self.noise_map = &.{};
+        self.noise_fitted = false;
     }
 
     /// The frame the maker's orientations in `ref` are in (with none, the scan file's own),
@@ -1273,13 +1287,16 @@ pub const Engine = struct {
         const px = hw[0] * hw[1];
         const n_win: u32 = @intCast(self.nl_cells.items.len);
         g.ensure(&self.nl.a, @as(u64, n_win) * px * 4);
+        const stab = self.anscombeAt(lv);
         if (self.binOf(lv) == 1) {
             g.ensure(&self.raw[k], bytes.len);
             g.upload(self.raw[k], 0, bytes);
-            self.prep.load(self.raw[k], n_win, hw[0], hw[1], @intFromEnum(i.pixel), self.nl.a);
+            self.prep.load(self.raw[k], n_win, hw[0], hw[1], @intFromEnum(i.pixel), stab, self.nl.a);
         } else {
             try self.reduceLevel(lv, self.nl_cells.items, bytes);
-            g.writeSlice(self.nl.a, 0, f32, self.red_host.items);
+            g.ensure(&self.raw[k], self.red_host.items.len * 4);
+            g.upload(self.raw[k], 0, std.mem.sliceAsBytes(self.red_host.items));
+            self.prep.load(self.raw[k], n_win, hw[0], hw[1], 2, stab, self.nl.a);
         }
         self.nl.average(win, px, self.set.nlpar_lambda, self.pats[k], out0);
     }
@@ -1416,12 +1433,19 @@ pub const Engine = struct {
         }
         const i = try self.info();
         const k = @intFromEnum(lv);
-        const key: BgKey = .{ .kind = kind, .n = if (kind == .average) self.avg_n else 0, .bin = self.binOf(lv) };
+        const stab = self.anscombeAt(lv);
+        const key: BgKey = .{ .kind = kind, .n = if (kind == .average) self.avg_n else 0, .bin = self.binOf(lv), .anscombe = stab orelse .{ 0, 0 } };
         if (self.bg_key[k] == null or !std.meta.eql(self.bg_key[k].?, key)) {
             const hw = try self.patternShape(lv);
             const out = try self.gpa.alloc(f32, @as(usize, hw[0]) * hw[1]);
             defer self.gpa.free(out);
             try reduce.patterns(self.gpa, std.mem.sliceAsBytes(src), 1, i.pat_h, i.pat_w, 4, key.bin, out);
+            // (the background of patterns that went through the transform: the transform of
+            // the mean, a smooth bias of a fraction of the noise below the mean of the
+            // transformed, which the dynamic background takes away)
+            if (stab) |ab| for (out) |*v| {
+                v.* = noise_mod.anscombe(v.*, ab);
+            };
             self.g.ensure(&self.bg_gpu[k], out.len * 4);
             self.g.writeSlice(self.bg_gpu[k], 0, f32, out);
             self.bg_key[k] = key;
@@ -1445,7 +1469,17 @@ pub const Engine = struct {
             .bp_fine = s.bp_fine / f,
             .bp_coarse = s.bp_coarse / f,
             .mask = self.maskOf(hw[0], hw[1]),
+            .anscombe = self.anscombeAt(lv),
         };
+    }
+
+    /// The generalized Anscombe transform's (a, b) at a level (settings.anscombe, noise_a,
+    /// noise_b): a reduced pixel averages binning² stored ones, which divides both. Null when
+    /// it is off or nothing is known of the noise.
+    pub fn anscombeAt(self: *const Engine, lv: Level) ?[2]f32 {
+        if (!self.set.anscombe or !(self.set.noise_a > 0)) return null;
+        const f = self.binOf(lv);
+        return .{ @floatCast(self.set.noise_a / (f * f)), @floatCast(self.set.noise_b / (f * f)) };
     }
 
     fn maskOf(self: *const Engine, h: u32, w: u32) [3]f32 {
@@ -2649,6 +2683,148 @@ pub const Engine = struct {
         return false;
     }
 
+    // ── the detector's noise ──
+
+    /// Measure the detector's noise from the scan (noise.zig): settings.noise_quads quads of
+    /// patterns, three side by side along a map row and the middle's neighbour in the next row
+    /// (their middles on a lattice over the map, fewer when the patterns are large), the more
+    /// alike half of them used, inside the mask. The line goes to settings noise_a and noise_b;
+    /// the curve and each detector pixel's noise stay for `noiseCurve` and the pattern view
+    /// `noise`.
+    pub fn fitNoise(self: *Engine) !noise_mod.Report {
+        const gpa = self.gpa;
+        const i = try self.info();
+        if (i.cols < 3 or i.rows < 2) return error.MapTooNarrow;
+        const h = i.pat_h;
+        const w = i.pat_w;
+        const px: usize = @as(usize, h) * w;
+        const pb = try self.patternBytes();
+        // (at most 2^27 pixels read)
+        const budget: u32 = @intCast(@max(16, (@as(usize, 1) << 27) / (4 * px)));
+        const mids = try self.lattice(@min(self.set.noise_quads, budget));
+        defer gpa.free(mids);
+        for (mids) |*c| {
+            const row = c.* / i.cols;
+            c.* = row * i.cols + std.math.clamp(c.* % i.cols, 1, i.cols - 2);
+        }
+        const n = mids.len;
+        // the pixels measured: inside the mask
+        const take = try gpa.alloc(bool, px);
+        defer gpa.free(take);
+        const mk = self.maskOf(h, w);
+        for (take, 0..) |*t, p| {
+            const dy = @as(f32, @floatFromInt(p / w)) - mk[0];
+            const dx = @as(f32, @floatFromInt(p % w)) - mk[1];
+            t.* = !(mk[2] > 0) or dy * dy + dx * dx <= mk[2];
+        }
+        const clip: [2]f64 = switch (i.pixel) {
+            .u8 => .{ 0, 255 },
+            .u16 => .{ 0, 65535 },
+            .f32 => .{ -std.math.inf(f64), std.math.inf(f64) },
+        };
+        var trio: [4][]f64 = undefined;
+        for (&trio) |*t| t.* = try gpa.alloc(f64, px);
+        defer for (trio) |t| gpa.free(t);
+        // binned to about 12 pixels across, to tell how alike a quad is
+        const bf: usize = @max(1, @min(h, w) / 12);
+        const bh = h / bf;
+        const bw = w / bf;
+        var coarse: [4][]f64 = undefined;
+        for (&coarse) |*t| t.* = try gpa.alloc(f64, bh * bw);
+        defer for (coarse) |t| gpa.free(t);
+        // a read at a time: at most 32 MB of stored patterns
+        const cn: usize = @max(1, (32 << 20) / (4 * pb));
+        const cells = try gpa.alloc(u64, 4 * @min(cn, n));
+        const quad = struct {
+            fn of(c: u64, rows: u64, cols: u64, out: []u64) void {
+                const row = c / cols;
+                const below = if (row + 1 < rows) c + cols else c - cols;
+                out[0..4].* = .{ c - 1, c, c + 1, below };
+            }
+        };
+        defer gpa.free(cells);
+
+        // pass 1: how alike each quad is, and the levels the middles take
+        const score = try gpa.alloc(f64, n);
+        defer gpa.free(score);
+        var sample: std.ArrayList(f64) = .empty;
+        defer sample.deinit(gpa);
+        const stride: usize = @max(1, n * px / (1 << 20));
+        var t0: usize = 0;
+        while (t0 < n) {
+            if (self.cancel) return error.Cancelled;
+            const k = @min(cn, n - t0);
+            for (0..k) |j| quad.of(mids[t0 + j], i.rows, i.cols, cells[4 * j ..]);
+            const bytes = try self.readCells(cells[0 .. 4 * k], false);
+            for (0..k) |j| {
+                for (0..4) |q| {
+                    noise_mod.decode(i.pixel, bytes[(4 * j + q) * pb ..][0..pb], trio[q]);
+                    noise_mod.binDown(trio[q], h, w, bf, coarse[q]);
+                }
+                score[t0 + j] = @min(@min(noise_mod.ncc(coarse[1], coarse[0]), noise_mod.ncc(coarse[1], coarse[2])), noise_mod.ncc(coarse[1], coarse[3]));
+                var p: usize = (t0 + j) % stride;
+                while (p < px) : (p += stride) {
+                    if (take[p] and trio[1][p] > clip[0] and trio[1][p] < clip[1]) try sample.append(gpa, trio[1][p]);
+                }
+            }
+            t0 += k;
+            self.events.emit(.{ .kind = "progress", .stage = "noise", .done = t0, .total = 2 * n });
+        }
+        if (sample.items.len < 64) return error.TooFewPixels;
+        std.mem.sort(f64, sample.items, {}, std.sort.asc(f64));
+        const q = struct {
+            fn at(v: []const f64, f: f64) f64 {
+                return v[@min(v.len - 1, @as(usize, @intFromFloat(f * @as(f64, @floatFromInt(v.len)))))];
+            }
+        };
+        var range: [2]f64 = .{ q.at(sample.items, 0.005), q.at(sample.items, 0.995) };
+        if (!(range[1] > range[0])) range[1] = range[0] + 1;
+        // the more alike half
+        const sorted = try gpa.dupe(f64, score);
+        defer gpa.free(sorted);
+        std.mem.sort(f64, sorted, {}, std.sort.asc(f64));
+        const cut = sorted[n / 2];
+
+        // pass 2: the sums over the quads kept
+        var acc = try noise_mod.Acc.init(gpa, h, w, take, clip, range);
+        defer acc.deinit(gpa);
+        var kept: std.ArrayList(u64) = .empty;
+        defer kept.deinit(gpa);
+        for (mids, score) |c, sc| if (sc >= cut) try kept.append(gpa, c);
+        t0 = 0;
+        while (t0 < kept.items.len) {
+            if (self.cancel) return error.Cancelled;
+            const k = @min(cn, kept.items.len - t0);
+            for (0..k) |j| quad.of(kept.items[t0 + j], i.rows, i.cols, cells[4 * j ..]);
+            const bytes = try self.readCells(cells[0 .. 4 * k], false);
+            for (0..k) |j| {
+                for (0..4) |qq| noise_mod.decode(i.pixel, bytes[(4 * j + qq) * pb ..][0..pb], trio[qq]);
+                acc.add(trio[0], trio[1], trio[2], trio[3]);
+            }
+            t0 += k;
+            self.events.emit(.{ .kind = "progress", .stage = "noise", .done = n + t0 * n / @max(kept.items.len, 1), .total = 2 * n });
+        }
+        if (self.noise_map.len != px) {
+            gpa.free(self.noise_map);
+            self.noise_map = &.{};
+            self.noise_map = try gpa.alloc(f32, px);
+        }
+        const rep = acc.finish(@intCast(n), &self.noise_curve, self.noise_map);
+        self.noise_report = rep;
+        self.noise_fitted = true;
+        // (four figures: the fit is good to about a percent, and the settings are read by people)
+        self.set.noise_a = noise_mod.figures(@max(rep.a, 0), 4);
+        self.set.noise_b = noise_mod.figures(rep.b, 4);
+        self.events.log("noise: variance {d:.5} × mean + {d:.4} (stored levels, means {d:.1} to {d:.1}); each row's own offset {d:.3}, each column's {d:.3}; correlation with the next pixel {d:.3} along a row, {d:.3} along a column; from {d} quads of {d}", .{ rep.a, rep.b, rep.lo, rep.hi, rep.row_sd, rep.col_sd, rep.corr_x, rep.corr_y, rep.used, n });
+        return rep;
+    }
+
+    /// The variance curve the last noise fit measured: (mean, variance, pixels) per bin; null
+    /// when there was none.
+    pub fn noiseCurve(self: *const Engine) ?[]const f32 {
+        return if (self.noise_fitted) &self.noise_curve else null;
+    }
+
     // ── looking at things ──
 
     /// How far along the pipeline a pattern is looked at.
@@ -2661,6 +2837,9 @@ pub const Engine = struct {
         averaged = 2,
         /// not a pattern: the static background, as it is subtracted at this size
         background = 3,
+        /// not a pattern: each detector pixel's noise against what the last noise fit's line
+        /// gives for its mean (1: as the line says; 0: not measured)
+        noise = 4,
     };
 
     /// One pattern as f32 at a level, at a stage of the pipeline. When it was averaged with
@@ -2677,6 +2856,15 @@ pub const Engine = struct {
             try g.wait();
             return;
         }
+        if (view == .noise) {
+            if (!self.noise_fitted) return error.NoNoiseFit;
+            const i = try self.info();
+            const full = try self.gpa.alloc(f32, self.noise_map.len);
+            defer self.gpa.free(full);
+            for (full, self.noise_map) |*o, v| o.* = if (std.math.isNan(v)) 0 else v;
+            try reduce.patterns(self.gpa, std.mem.sliceAsBytes(full), 1, i.pat_h, i.pat_w, 4, self.binOf(lv), out);
+            return;
+        }
         if (view == .stored) {
             const bytes = try self.readCells(&.{cell}, false);
             try self.uploadLevel(lv, &.{cell}, bytes, null);
@@ -2685,6 +2873,13 @@ pub const Engine = struct {
         }
         g.read(self.pats[@intFromEnum(lv)], 0, std.mem.sliceAsBytes(out));
         try g.wait();
+        // averaged through the transform: back in stored levels by its exact unbiased inverse
+        if (view == .averaged) if (self.anscombeAt(lv)) |ab| {
+            const hit = if (self.noise_inverse) |c| std.mem.eql(f32, &c.ab, &ab) else false;
+            if (!hit) self.noise_inverse = .{ .ab = ab, .inv = noise_mod.Inverse.init(.{ ab[0], ab[1] }) };
+            const inv = &self.noise_inverse.?.inv;
+            for (out) |*v| v.* = @floatCast(inv.level(v.*));
+        };
         if (!averaged) return;
         self.nl_view = self.nlparSummary();
         const side = 2 * nlpar_mod.Window.reachOf(self.set.nlpar_radius, self.set.nlpar_iterations) + 1;
