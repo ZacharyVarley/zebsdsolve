@@ -241,9 +241,15 @@ class Solver:
         and phase; `toy_spread_deg` rotates every cell a little within its grain; `toy_blank` is
         the share of cells holding no crystal. The detector: patterns of `toy_height` ×
         `toy_width` pixels, `toy_contrast` of whose intensity is the simulation and the rest a
-        background (flat, or a hump of `toy_background_sigma` × the width). The counting: a
-        Poisson draw per pixel at a mean of `toy_counts` electrons (0: no noise), from
-        `toy_noise_seed` (0: from `toy_seed`), so one microstructure can be counted many times."""
+        background (flat, or a hump of `toy_background_sigma` × the width); `toy_spot`, the
+        beam's spot (a disc of that diameter in cells: a cell near a boundary records every grain
+        it covers, by its share); `toy_brightness_spread`, a brightness per cell. The counting: a
+        Poisson draw per pixel at a mean of `toy_counts` electrons (0: none). The camera: the
+        light spread by a Gaussian of `toy_psf` pixels, then `toy_bias` + `toy_gain` × light + a
+        row offset of `toy_row_noise` (fresh for every row of every pattern) + read noise of
+        `toy_read_noise`, rounded and clipped to `toy_bits` when set (stored as uint8 or uint16).
+        All of the noise comes from `toy_noise_seed` (0: from `toy_seed`), so one microstructure
+        can be recorded many times."""
         if settings:
             self.configure(**settings)
         st = self.settings

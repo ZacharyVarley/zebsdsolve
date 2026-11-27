@@ -6,6 +6,16 @@ notes.
 
 ## Unreleased
 
+### Changed
+
+- **Toy scans are made on the device.** The counting and everything after it run in a kernel of their own instead of on the CPU, which took nine tenths of the time: a 100 × 100 scan of 120 × 120 patterns now takes 0.26 s where it took 8.7 s, and the default one 0.03 s where it took 0.7 s (RTX 5070). The noise is drawn differently, so a seed makes another scan than before; the microstructure and the answer are the same.
+
+### Added
+
+- **A camera for toy scans** (`toy_psf`, `toy_gain`, `toy_bias`, `toy_read_noise`, `toy_row_noise`, `toy_bits`): the screen's spread of each electron's light, the camera's gain and level with no light, read noise per pixel and per row of every pattern, and a bit depth that rounds, clips and stores the scan as 8 or 16-bit integers.
+- **The beam's spot and each cell's brightness** (`toy_spot`, `toy_brightness_spread`): a cell near a grain boundary records every grain its spot covers, by its share; every cell can have a brightness of its own.
+- Grains for toy scans are found through a grid of buckets, so a grain per cell no longer costs the square of the cells.
+
 ## 0.2.8 — 2026-11-26
 
 0.2.5 and 0.2.6 reached PyPI, but during an outage GitHub failed their releases (an upload

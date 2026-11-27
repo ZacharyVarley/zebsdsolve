@@ -93,6 +93,26 @@ pub const Settings = struct {
     /// counted again and again.
     toy_counts: f64 = 20,
     toy_noise_seed: u32 = 0,
+    /// The beam's spot: a disc of this diameter, in cells. A cell near a grain boundary records
+    /// the patterns of every grain its spot covers, each by its share of the disc; its answer
+    /// is the grain at its centre. 0: a point, every cell one crystal.
+    toy_spot: f64 = 0,
+    /// Each cell's intensity scaled by a factor of its own, lognormal of mean 1 with this
+    /// spread of its logarithm (as the beam current, the surface and the crystal's channelling
+    /// make a real scan's patterns brighter and dimmer). 0: every cell alike.
+    toy_brightness_spread: f64 = 0,
+    /// The camera: the screen spreads each electron's light by a Gaussian of toy_psf pixels
+    /// (0: none); a pixel then reads toy_bias + toy_gain × its light + its row's offset (a
+    /// normal draw of toy_row_noise for every row of every pattern, as a camera read line by
+    /// line gives) + read noise (a normal draw of toy_read_noise), all in the levels the scan
+    /// stores. With toy_bits above 0 the reading is rounded to a whole level and clipped to
+    /// 0 .. 2^bits − 1, and stored as 8 or 16-bit integers; 0 keeps it a float.
+    toy_psf: f64 = 0,
+    toy_gain: f64 = 1,
+    toy_bias: f64 = 0,
+    toy_row_noise: f64 = 0,
+    toy_read_noise: f64 = 0,
+    toy_bits: u32 = 0,
 
     // ── the detector ──
     /// Width of the detector, millimetres: what a scan gets a pixel size from when its file
@@ -439,6 +459,9 @@ pub const Settings = struct {
         if (self.toy_height < 8 or self.toy_height > 1024 or self.toy_width < 8 or self.toy_width > 1024) return error.BadSetting;
         if (!(self.toy_spread_deg >= 0) or !(self.toy_blank >= 0 and self.toy_blank <= 1) or !(self.toy_contrast > 0 and self.toy_contrast <= 1) or !(self.toy_background_sigma >= 0)) return error.BadSetting;
         if (!(self.toy_counts >= 0 and self.toy_counts <= 1e6)) return error.BadSetting;
+        if (!(self.toy_spot >= 0 and self.toy_spot <= 16) or !(self.toy_brightness_spread >= 0 and self.toy_brightness_spread <= 2)) return error.BadSetting;
+        if (!(self.toy_psf >= 0 and self.toy_psf <= 10) or !(self.toy_gain > 0 and self.toy_gain <= 1e4) or !(@abs(self.toy_bias) <= 1e6)) return error.BadSetting;
+        if (!(self.toy_row_noise >= 0 and self.toy_row_noise <= 1e6) or !(self.toy_read_noise >= 0 and self.toy_read_noise <= 1e6) or self.toy_bits > 16) return error.BadSetting;
         if (self.pc_top_k < 1 or self.pc_top_k > 256 or !(self.pc_gate >= 0 and self.pc_gate <= 1) or !(self.pc_kde_sigma > 0 and self.pc_kde_sigma <= 1) or !(self.pc_inlier_radius > 0) or self.pc_nms > 9) return error.BadSetting;
         if (self.nmi_bins < 2 or self.nmi_bins > 32) return error.BadSetting;
         if (self.batch < 1 or self.batch > 4096) return error.BadSetting;

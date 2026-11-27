@@ -38,6 +38,7 @@ const nlpar_mod = @import("nlpar.zig");
 const crystal_mod = @import("sim/crystal.zig");
 const simulate_mod = @import("simulate.zig");
 const convention_mod = @import("convention.zig");
+const toy_mod = @import("toy.zig");
 
 const Gpu = gpu_mod.Gpu;
 const Buf = gpu_mod.Buf;
@@ -914,10 +915,16 @@ pub const Engine = struct {
         if (rows == 0 or cols == 0 or h == 0 or w == 0) return error.BadShape;
         if (data.len != @as(usize, rows) * cols * h * w * bpp) return error.BadLength;
         const copy = try self.gpa.dupe(u8, data);
-        self.closeScan();
-        self.source = .{ .memory = .{ .data = copy, .info = .{ .rows = rows, .cols = cols, .pat_h = h, .pat_w = w, .pixel = pixel } } };
-        self.wholeMap();
+        self.takePatterns(copy, pixel, rows, cols, h, w);
         try self.res.resize(self.gpa, @as(usize, rows) * cols);
+    }
+
+    /// Take over `data` (allocated with the engine's allocator, rows · cols · h · w pixels) as
+    /// the scan, in place of the one open. The results are left for the caller to size.
+    fn takePatterns(self: *Engine, data: []u8, pixel: scan_mod.Pixel, rows: u32, cols: u32, h: u32, w: u32) void {
+        self.closeScan();
+        self.source = .{ .memory = .{ .data = data, .info = .{ .rows = rows, .cols = cols, .pat_h = h, .pat_w = w, .pixel = pixel } } };
+        self.wholeMap();
         // (patterns from memory come with no geometry: a pixel size set by hand stays)
         if (!(self.geo.px_um > 0)) self.geo.px_um = self.defaultPx();
     }
@@ -2208,7 +2215,8 @@ pub const Engine = struct {
         // the key: the settings with those that do not touch a score put aside
         var k = s.*;
         inline for (.{ "batch", "tile_mb", "refine_pixels", "wg_fft", "wg_refine", "sweeps", "sweep_bandwidth", "sweep_dict_grid", "bandwidth", "dict_grid", "fit_bandwidth", "fit_grid", "refine_iters", "sim_halfw", "sim_rank", "pc_steps", "pc_steps_z", "pc_levels", "pc_top_k", "pca_components", "pca_epochs", "pc_nms", "toy_seed", "toy_rows", "toy_cols", "toy_height", "toy_width", "toy_grains", "toy_noise_seed" }) |f| @field(k, f) = 0;
-        inline for (.{ "toy_counts", "toy_spread_deg", "toy_blank", "toy_background_sigma" }) |f| @field(k, f) = 0;
+        inline for (.{ "toy_counts", "toy_spread_deg", "toy_blank", "toy_background_sigma", "toy_gain", "toy_bias", "toy_read_noise", "toy_row_noise", "toy_psf", "toy_spot", "toy_brightness_spread" }) |f| @field(k, f) = 0;
+        k.toy_bits = 0;
         k.toy_contrast = 1;
         inline for (.{ "accept_z", "accept_nmi", "accept_step_deg", "refine_step", "pc_span", "pc_span_z", "pc_shrink", "pc_gate", "pc_kde_sigma", "pc_inlier_radius", "pc_z_min" }) |f| @field(k, f) = 0;
         k.method = .spherical;
@@ -2768,133 +2776,186 @@ pub const Engine = struct {
         try self.g.wait();
     }
 
-    /// A toy scan from the phases loaded (settings toy_*), in place of whatever scan was open:
-    /// grains by nearest of toy_grains random points, each with a random orientation and
-    /// phase, every cell simulated as it would be recorded under the present geometry, laid on
-    /// a background and counted as electrons. The microstructure comes from toy_seed and the
-    /// counting from toy_noise_seed; the patterns themselves are the device's arithmetic.
-    /// The answer goes to `quats` (4 per cell: w, x, y, z), `phase` (−1: a blank cell) and
-    /// `grain` (the cell's grain).
+    /// A toy scan from the phases loaded (settings toy_*), in place of whatever scan was open
+    /// (toy.zig draws the microstructure; toy.wgsl is the detector). Every cell is simulated as
+    /// it would be recorded under the present geometry, from each part of its spot, laid on a
+    /// background, counted as electrons and read out by the camera. The microstructure comes
+    /// from toy_seed and the noise from toy_noise_seed; the patterns themselves are the
+    /// device's arithmetic. The answer goes to `quats` (4 per cell: w, x, y, z), `phase` (−1: a
+    /// blank cell) and `grain` (the grain at the cell's centre).
     pub fn synthesize(self: *Engine, quats: []f32, phase: []i32, grain: []i32) !void {
         const gpa = self.gpa;
+        const g = &self.g;
         const s = self.set;
         const n_ph = self.phases.items.len;
         if (n_ph == 0) return error.NoPhases;
         const n: usize = @as(usize, s.toy_rows) * s.toy_cols;
-        const px: usize = @as(usize, s.toy_height) * s.toy_width;
+        const h = s.toy_height;
+        const w = s.toy_width;
+        const px: usize = @as(usize, h) * w;
         if (quats.len != 4 * n or phase.len != n or grain.len != n) return error.BadLength;
-        const data = try gpa.alloc(f32, n * px);
-        defer gpa.free(data);
-        @memset(data, 0);
-        // an empty scan of the shape first: a cell's place in it is part of its geometry
-        try self.setPatterns(std.mem.sliceAsBytes(data), .f32, s.toy_rows, s.toy_cols, s.toy_height, s.toy_width);
-
-        // the microstructure
-        var structure = std.Random.DefaultPrng.init(s.toy_seed);
-        const r = structure.random();
-        const Grain = struct { x: f64, y: f64, q: rot.Quat, phase: i32 };
-        const grains = try gpa.alloc(Grain, @min(@as(usize, s.toy_grains), n));
-        defer gpa.free(grains);
-        for (grains) |*gr| {
-            gr.x = r.float(f64) * @as(f64, @floatFromInt(s.toy_cols));
-            gr.y = r.float(f64) * @as(f64, @floatFromInt(s.toy_rows));
-            // four normal numbers, normalized: uniform over the rotations
-            gr.q = rot.qstd(.{ r.floatNorm(f64), r.floatNorm(f64), r.floatNorm(f64), r.floatNorm(f64) });
-            gr.phase = @intCast(r.uintLessThan(usize, n_ph));
+        const pixel = toy_mod.pixelOf(s.toy_bits);
+        const bpp = bytesPerPixel(pixel);
+        // the scan's shape first (a cell's place in it is part of its geometry); the patterns
+        // land in its memory as the device makes them
+        {
+            const empty = try gpa.alloc(u8, n * px * bpp);
+            @memset(empty, 0);
+            self.takePatterns(empty, pixel, s.toy_rows, s.toy_cols, h, w);
+            try self.res.resize(gpa, n);
         }
-        // (a rotation vector of three equal normal components has their root-sum-square for its angle)
-        const spread = std.math.degreesToRadians(s.toy_spread_deg) / @sqrt(3.0);
-        for (0..s.toy_rows) |row| for (0..s.toy_cols) |col| {
-            const x = @as(f64, @floatFromInt(col)) + 0.5;
-            const y = @as(f64, @floatFromInt(row)) + 0.5;
-            var best: usize = 0;
-            var best_d: f64 = std.math.inf(f64);
-            for (grains, 0..) |gr, i| {
-                const d = (gr.x - x) * (gr.x - x) + (gr.y - y) * (gr.y - y);
-                if (d < best_d) {
-                    best_d = d;
-                    best = i;
-                }
-            }
-            const at = row * s.toy_cols + col;
-            var q = grains[best].q;
-            if (spread > 0) q = rot.qstd(rot.qmul(rot.so3Exp(.{ spread * r.floatNorm(f64), spread * r.floatNorm(f64), spread * r.floatNorm(f64) }), q));
-            quats[4 * at ..][0..4].* = .{ @floatCast(q[0]), @floatCast(q[1]), @floatCast(q[2]), @floatCast(q[3]) };
-            grain[at] = @intCast(best);
-            phase[at] = if (s.toy_blank > 0 and r.float(f64) < s.toy_blank) -1 else grains[best].phase;
-        };
+        const data = self.source.memory.data;
 
-        // each phase's cells, a readback at a time
+        var st = try toy_mod.structure(gpa, s, n_ph, quats, phase, grain);
+        defer st.deinit(gpa);
+        var tk = toy_mod.Toy.init(g);
+        defer tk.deinit();
+
         const lv = self.viewLevel(true);
-        const chunk: usize = @max(1, (4 << 20) / px);
-        const cells = try gpa.alloc(u64, chunk);
-        defer gpa.free(cells);
-        const qs = try gpa.alloc(f32, 4 * chunk);
-        defer gpa.free(qs);
-        const sims = try gpa.alloc(f32, chunk * px);
-        defer gpa.free(sims);
-        var made: usize = 0;
-        for (0..n_ph) |p| {
-            var at: usize = 0;
-            while (at < n) {
-                var k: usize = 0;
-                while (at < n and k < chunk) : (at += 1) {
-                    if (phase[at] != @as(i32, @intCast(p))) continue;
-                    cells[k] = at;
-                    qs[4 * k ..][0..4].* = quats[4 * at ..][0..4].*;
-                    k += 1;
+        try self.prepareMasters(&.{lv});
+        const fr = try self.frame(lv);
+        // a chunk's patterns as floats: at most 16 MB
+        const chunk: usize = std.math.clamp((16 << 20) / (px * 4), 1, n);
+        const poses = try gpa.alloc(detector.Pose, chunk);
+        defer gpa.free(poses);
+        const desc = try gpa.alloc(u32, 2 * chunk);
+        defer gpa.free(desc);
+
+        // the simulated patterns' darkest pixel and mean, over every part of every cell
+        const n_parts = st.parts.len;
+        var low: f64 = std.math.inf(f64);
+        var mean: f64 = 0;
+        {
+            const stats = try gpa.alloc(f32, 2 * @max(n_parts, 1));
+            defer gpa.free(stats);
+            const owner = try gpa.alloc(u32, n_parts);
+            defer gpa.free(owner);
+            for (0..n) |c| for (st.first[c]..st.first[c + 1]) |j| {
+                owner[j] = @intCast(c);
+            };
+            var done: usize = 0;
+            for (0..n_ph) |p| {
+                var j: usize = 0;
+                while (j < n_parts) {
+                    var k: usize = 0;
+                    while (j < n_parts and k < chunk) : (j += 1) {
+                        if (st.parts[j].phase != p) continue;
+                        poses[k] = .{ .t = try self.positionOf(&self.geo, owner[j], lv), .pat = 0, .q = st.parts[j].q };
+                        k += 1;
+                    }
+                    if (k == 0) continue;
+                    if (self.cancel) return error.Cancelled;
+                    self.det.setPoses(poses[0..k]);
+                    self.det.project(self.phases.items[p].det[@intFromEnum(lv)], fr, @intCast(k));
+                    tk.measure(self.det.sims, @intCast(k), @intCast(px));
+                    g.read(tk.stats, 0, std.mem.sliceAsBytes(stats[2 * done ..][0 .. 2 * k]));
+                    // (each read has a buffer of its own: the next chunk may reuse the device's)
+                    done += k;
                 }
-                if (k == 0) continue;
-                if (self.cancel) return error.Cancelled;
-                try self.simulate(@intCast(p), cells[0..k], qs[0 .. 4 * k], lv, sims[0 .. k * px]);
-                for (cells[0..k], 0..) |c, i| @memcpy(data[@intCast(c * px)..][0..px], sims[i * px ..][0..px]);
-                made += k;
-                self.events.emit(.{ .kind = "progress", .stage = "synthesize", .done = made, .total = n });
             }
+            try g.wait();
+            for (0..n_parts) |j| {
+                low = @min(low, stats[2 * j]);
+                mean += stats[2 * j + 1];
+            }
+            if (n_parts > 0) mean /= @floatFromInt(n_parts * px);
+        }
+        const norm_gain: f64 = if (n_parts > 0 and mean > low) 1.0 / (mean - low) else 0;
+
+        // the background (mean 1): flat, or a hump over the detector's centre
+        {
+            const back = try gpa.alloc(f32, px);
+            defer gpa.free(back);
+            @memset(back, 1);
+            if (s.toy_background_sigma > 0) {
+                const sg = s.toy_background_sigma * @as(f64, @floatFromInt(w));
+                const hump = try gpa.alloc(f64, px);
+                defer gpa.free(hump);
+                var sum: f64 = 0;
+                for (0..h) |yy| for (0..w) |xx| {
+                    const dx = @as(f64, @floatFromInt(xx)) + 0.5 - 0.5 * @as(f64, @floatFromInt(w));
+                    const dy = @as(f64, @floatFromInt(yy)) + 0.5 - 0.5 * @as(f64, @floatFromInt(h));
+                    const v = @exp(-(dx * dx + dy * dy) / (2 * sg * sg));
+                    hump[yy * w + xx] = v;
+                    sum += v;
+                };
+                for (back, hump) |*b, v| b.* = @floatCast(v * @as(f64, @floatFromInt(px)) / sum);
+            }
+            tk.setBackground(back);
         }
 
-        // the detector: the simulation (its darkest pixel 0, its mean 1) on a background (mean 1)
-        var mean: f64 = 0;
-        var low: f64 = std.math.inf(f64);
+        const cam: toy_mod.Toy.Camera = .{
+            .counts = @floatCast(s.toy_counts),
+            .contrast = @floatCast(s.toy_contrast),
+            .norm_gain = @floatCast(norm_gain),
+            .low = @floatCast(if (n_parts > 0) low else 0),
+            .gain = @floatCast(s.toy_gain),
+            .bias = @floatCast(s.toy_bias),
+            .read_noise = @floatCast(s.toy_read_noise),
+            .row_noise = @floatCast(s.toy_row_noise),
+            .psf = @floatCast(s.toy_psf),
+            .bits = s.toy_bits,
+            .seed = if (s.toy_noise_seed != 0) s.toy_noise_seed else s.toy_seed ^ 0x9E3779B9,
+        };
+        // chunks of whole cells in map order: each mixed from its cells' parts, layer by layer,
+        // counted and read out, then read back while the next one is made
+        tk.reserve(chunk, px, bpp);
+        const cellv = try gpa.alloc([2]f32, chunk);
+        defer gpa.free(cellv);
+        const pb = px * bpp;
+        var host: [2][]u8 = undefined;
+        host[0] = try gpa.alloc(u8, std.mem.alignForward(usize, chunk * pb, 4));
+        defer gpa.free(host[0]);
+        host[1] = try gpa.alloc(u8, std.mem.alignForward(usize, chunk * pb, 4));
+        defer gpa.free(host[1]);
+        const Pending = struct { ticket: u64, c0: usize, k: usize, slot: usize };
+        var pending: ?Pending = null;
+        var c0: usize = 0;
+        var slot: usize = 0;
+        while (c0 < n or pending != null) {
+            var now: ?Pending = null;
+            if (c0 < n) {
+                if (self.cancel) return error.Cancelled;
+                const k = @min(chunk, n - c0);
+                g.clear(tk.mixed);
+                for (0..st.layers) |layer| for (0..n_ph) |p| {
+                    var m: usize = 0;
+                    for (c0..c0 + k) |c| {
+                        const j = st.first[c] + layer;
+                        if (j >= st.first[c + 1] or st.parts[j].phase != p) continue;
+                        poses[m] = .{ .t = try self.positionOf(&self.geo, c, lv), .pat = 0, .q = st.parts[j].q };
+                        desc[2 * m] = @intCast(c - c0);
+                        desc[2 * m + 1] = @bitCast(st.parts[j].share);
+                        m += 1;
+                    }
+                    if (m == 0) continue;
+                    self.det.setPoses(poses[0..m]);
+                    self.det.project(self.phases.items[p].det[@intFromEnum(lv)], fr, @intCast(m));
+                    tk.mix(self.det.sims, desc[0 .. 2 * m], @intCast(m), @intCast(px));
+                };
+                for (0..k) |i| cellv[i] = .{ st.crystalShare(c0 + i), st.bright[c0 + i] };
+                tk.record(cam, cellv[0..k], @intCast(c0), @intCast(k), h, w);
+                g.read(tk.out, 0, host[slot][0..std.mem.alignForward(usize, k * pb, 4)]);
+                now = .{ .ticket = g.readTicket(), .c0 = c0, .k = k, .slot = slot };
+                c0 += k;
+                slot ^= 1;
+            }
+            if (pending) |q| {
+                try g.waitFor(q.ticket);
+                @memcpy(data[q.c0 * pb ..][0 .. q.k * pb], host[q.slot][0 .. q.k * pb]);
+                self.events.emit(.{ .kind = "progress", .stage = "synthesize", .done = q.c0 + q.k, .total = n });
+            }
+            pending = now;
+        }
+        // the scan anew, so that nothing made while it was empty outlives it
+        self.source = .none;
+        self.takePatterns(data, pixel, s.toy_rows, s.toy_cols, h, w);
+        try self.res.resize(gpa, n);
         var crystals: usize = 0;
-        for (0..n) |c| {
-            if (phase[c] < 0) continue;
-            crystals += 1;
-            for (data[c * px ..][0..px]) |v| {
-                mean += v;
-                low = @min(low, v);
-            }
-        }
-        if (crystals > 0) mean /= @floatFromInt(crystals * px);
-        const gain = if (crystals > 0 and mean > low) 1.0 / (mean - low) else 0;
-        const back = try gpa.alloc(f64, px);
-        defer gpa.free(back);
-        @memset(back, 1);
-        if (s.toy_background_sigma > 0) {
-            const sg = s.toy_background_sigma * @as(f64, @floatFromInt(s.toy_width));
-            var sum: f64 = 0;
-            for (0..s.toy_height) |yy| for (0..s.toy_width) |xx| {
-                const dx = @as(f64, @floatFromInt(xx)) + 0.5 - 0.5 * @as(f64, @floatFromInt(s.toy_width));
-                const dy = @as(f64, @floatFromInt(yy)) + 0.5 - 0.5 * @as(f64, @floatFromInt(s.toy_height));
-                const v = @exp(-(dx * dx + dy * dy) / (2 * sg * sg));
-                back[yy * s.toy_width + xx] = v;
-                sum += v;
-            };
-            for (back) |*v| v.* *= @as(f64, @floatFromInt(px)) / sum;
-        }
-        // counted: the mean pixel toy_counts electrons, every pixel a Poisson draw at its own intensity
-        var counting = std.Random.DefaultPrng.init(if (s.toy_noise_seed != 0) s.toy_noise_seed else @as(u64, s.toy_seed) ^ 0x9E3779B97F4A7C15);
-        const rn = counting.random();
-        for (0..n) |c| {
-            const blank = phase[c] < 0 or gain == 0;
-            for (data[c * px ..][0..px], back) |*v, bg| {
-                const signal = if (blank) 1.0 else (v.* - low) * gain;
-                const intensity = (1 - s.toy_contrast) * bg + s.toy_contrast * signal;
-                v.* = if (s.toy_counts > 0) @floatFromInt(poisson(rn, s.toy_counts * intensity)) else @floatCast(intensity);
-            }
-        }
-        try self.setPatterns(std.mem.sliceAsBytes(data), .f32, s.toy_rows, s.toy_cols, s.toy_height, s.toy_width);
-        self.events.log("toy scan: {d} × {d} patterns of {d} × {d}, {d} grains of {d} phase(s), {d} blank cells, contrast {d:.2}, {d:.4} electrons a pixel, seed {d}", .{ s.toy_rows, s.toy_cols, s.toy_height, s.toy_width, grains.len, n_ph, n - crystals, s.toy_contrast, s.toy_counts, s.toy_seed });
+        for (phase) |ph| crystals += @intFromBool(ph >= 0);
+        var across: usize = 0;
+        for (0..n) |c| across += @intFromBool(st.first[c + 1] - st.first[c] > 1);
+        self.events.log("toy scan: {d} × {d} patterns of {d} × {d}, {d} grains of {d} phase(s), {d} blank cells, {d} cells across a boundary, contrast {d:.2}, {d:.4} electrons a pixel, seed {d}", .{ s.toy_rows, s.toy_cols, h, w, @min(@as(usize, s.toy_grains), n), n_ph, n - crystals, across, s.toy_contrast, s.toy_counts, s.toy_seed });
     }
 
     /// A phase's master as the search compares patterns with it (filtered for the search's
@@ -2908,33 +2969,6 @@ pub const Engine = struct {
         @memcpy(out, work);
     }
 };
-
-/// A Poisson draw of mean `lam`: by multiplying uniform numbers for small means (Knuth), by
-/// transformed rejection for larger ones (Hörmann 1993, PTRS).
-fn poisson(r: std.Random, lam: f64) u32 {
-    if (!(lam > 0)) return 0;
-    if (lam < 10) {
-        const limit = @exp(-lam);
-        var k: u32 = 0;
-        var p: f64 = r.float(f64);
-        while (p > limit) : (k += 1) p *= r.float(f64);
-        return k;
-    }
-    const slam = @sqrt(lam);
-    const b = 0.931 + 2.53 * slam;
-    const a = -0.059 + 0.02483 * b;
-    const inv_alpha = 1.1239 + 1.1328 / (b - 3.4);
-    const vr = 0.9277 - 3.6224 / (b - 2);
-    while (true) {
-        const u = r.float(f64) - 0.5;
-        const v = r.float(f64);
-        const us = 0.5 - @abs(u);
-        const kf = @floor((2 * a / us + b) * u + lam + 0.43);
-        if (us >= 0.07 and v <= vr) return @intFromFloat(kf);
-        if (kf < 0 or (us < 0.013 and v > us)) continue;
-        if (@log(v) + @log(inv_alpha) - @log(a / (us * us) + b) <= -lam + kf * @log(lam) - std.math.lgamma(f64, kf + 1)) return @intFromFloat(kf);
-    }
-}
 
 fn bytesPerPixel(pixel: scan_mod.Pixel) usize {
     return switch (pixel) {

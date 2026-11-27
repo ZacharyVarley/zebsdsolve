@@ -313,14 +313,15 @@ s.add_simulated_phase("GaN"); s.save_simulation("GaN.npz")
 
 ### Toy scans as experiments
 
-`Solver.synthesize` (the app's **Make toy scan**) is meant for comparing ways of fitting the geometry, so what a fit could depend on is a setting, and everything it should recover comes back as the answer:
+`Solver.synthesize` (the app's **Make toy scan**) is meant for comparing ways of fitting the geometry and of preparing the patterns, so what a fit or a filter could depend on is a setting, and everything it should recover comes back as the answer. The microstructure is drawn on the host; the patterns are simulated, mixed, counted and read out on the device ([shaders/toy.wgsl](../shaders/toy.wgsl)), whose random numbers are hashes of the seed, the cell and the pixel, so a scan does not depend on how the work was cut up. A 100 × 100 scan of 120 × 120 patterns takes about a quarter of a second.
 
 | | Settings |
 |---|---|
 | The true geometry | Whatever the geometry is when the scan is made: pattern centre, tilts, detector rotation, pixel size, steps (and so the beam's travel). Set it, synthesize, then move it and let a fit bring it back. |
-| The microstructure | `toy_seed`; `toy_rows`, `toy_cols`; `toy_grains` (1: a single crystal; one per cell: no two patterns alike); `toy_spread_deg`, a random rotation of every cell within its grain; `toy_blank`, the share of cells with no crystal |
+| The microstructure | `toy_seed`; `toy_rows`, `toy_cols`; `toy_grains` (1: a single crystal; one per cell: no two patterns alike); `toy_spread_deg`, a random rotation of every cell within its grain; `toy_blank`, the share of cells with no crystal; `toy_spot`, the beam's spot as a disc of that many cells across (a cell near a boundary records each grain it covers by its share); `toy_brightness_spread`, a lognormal brightness per cell |
 | The detector | `toy_height`, `toy_width`; `toy_contrast`, the share of the intensity that is the pattern and not background; `toy_background_sigma`, the background's hump |
-| The counting | `toy_counts`, mean electrons a pixel (Poisson; 0: no noise); `toy_noise_seed`, to count one microstructure again with other noise |
+| The counting | `toy_counts`, mean electrons a pixel (Poisson; 0: none) |
+| The camera | `toy_psf`, the screen's spread of each electron's light (a Gaussian, pixels); `toy_gain` levels an electron, `toy_bias`; `toy_read_noise` per pixel and `toy_row_noise` per row of every pattern (normal, in levels); `toy_bits`, rounded and clipped to that depth and stored as 8 or 16-bit integers (0: floats); `toy_noise_seed`, to record one microstructure again with other noise |
 
 ```python
 s.set_geometry(pc=(0.45, 0.25, 0.52), rot=np.radians((0.5, -1, 1)), px_um=560, step_x_um=150, step_y_um=150)

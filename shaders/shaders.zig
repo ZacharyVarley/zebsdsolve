@@ -41,6 +41,8 @@ pub const simulate_body = @embedFile("simulate.wgsl");
 pub const simulate = "const MAX_N: u32 = 512u;\nconst BPT: u32 = 2u;\n" ++ simulate_body;
 /// The crystal's unit cell in a picture, for the app.
 pub const cellview = @embedFile("cellview.wgsl");
+/// A toy scan's detector: patterns counted as electrons and read out by a camera.
+pub const toy = common ++ "\n" ++ @embedFile("toy.wgsl");
 
 /// Every module by name (tests/check_shaders.py builds each entry point of each).
 pub const modules = .{
@@ -54,4 +56,5 @@ pub const modules = .{
     .{ "nlpar", nlpar },
     .{ "simulate", simulate },
     .{ "cellview", cellview },
+    .{ "toy", toy },
 };

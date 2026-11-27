@@ -588,6 +588,25 @@ def main():
     check("a toy scan is made from a seed, with its answer", s.scan["rows"] == 20 and s.scan["cols"] == 28 and s.scan["pattern_shape"] == (60, 60) and same_scan and not np.array_equal(other["quaternions"], toy["quaternions"])
           and 2 <= grains <= 12 and set(np.unique(toy["phase"])) <= {0, 1} and ok_ph.mean() > 0.97 and np.nanmedian(dt) < 0.3 and counted and 0.85 < shot < 1.15,
           f"{grains} grains of {len(np.unique(toy['phase']))} phases, {raw.mean():.1f} electrons a pixel, noise variance {shot:.2f} × the mean; indexed: phase right for {100 * ok_ph.mean():.1f} %, median {np.nanmedian(dt):.3f}° from the answer")
+    # the camera: a gain and a bias, read noise per pixel and per row, a bit depth; then the beam's
+    # spot, which mixes the grains where it straddles a boundary and leaves the answer as it was
+    s.synthesize(toy_gain=2, toy_bias=50, toy_read_noise=3, toy_row_noise=2, toy_bits=12)
+    cam = np.stack([s.pattern(c, processed=False) for c in range(0, 560, 7)]).astype(np.float64)
+    resid = cam - (50 + 2 * lam)
+    cam_var = float((resid ** 2).mean() / (4 * lam + 9 + 4 + 1 / 12).mean())
+    row_var = float(resid.mean(-1).var() / (4 + (4 * lam.mean() + 9 + 1 / 12) / 60))
+    cam_kind = s.scan["dtype"], bool(np.array_equal(cam, np.round(cam)))
+    spot = s.synthesize(toy_gain=1, toy_bias=0, toy_read_noise=0, toy_row_noise=0, toy_bits=0, toy_counts=0, toy_spot=1.5)
+    spotted = np.stack([s.pattern(c, processed=False) for c in range(0, 560, 7)]).astype(np.float64)
+    affine = []
+    for a, b in zip(clean.reshape(len(clean), -1).astype(np.float64), spotted.reshape(len(spotted), -1)):
+        k = np.polyfit(a, b, 1)
+        affine.append(np.abs(b - np.polyval(k, a)).max() < 1e-4 * np.abs(b).max())
+    mixed = 1 - float(np.mean(affine))
+    s.synthesize(toy_counts=20, toy_spot=0)
+    check("a toy camera records with its gain, bias, read and row noise and bit depth; a spot mixes the grains at their boundaries",
+          cam_kind == ("uint16", True) and 0.85 < cam_var < 1.15 and 0.7 < row_var < 1.3 and np.array_equal(spot["quaternions"], toy["quaternions"]) and 0.05 < mixed < 0.6,
+          f"{cam_kind[0]}, variance {cam_var:.2f} × the model's, rows' offsets {row_var:.2f} × theirs; with a spot of 1.5 cells, {100 * mixed:.0f} % of the cells mix grains")
     # the same as an experiment on fitting: a detector rotated and a wide map (the true geometry),
     # an orientation per cell, a tenth of the cells blank, patterns that are mostly background,
     # not square, counted twice over with different noise; then the geometry moved off, for the
