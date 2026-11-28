@@ -1679,7 +1679,7 @@ async function fitPc() {
       ...(r.atBorder ? [["", "at the search's edge: widen it", "warn wide"]] : []), ...againstTrueGeometry()]);
     showPlaneSaid([]);
     done("geometry");
-    selectDock("votes");
+    selectDock("votes", "geometry");
     drawVotes();
     geometryChanged(true);
     drawMapOverlay();
@@ -1736,7 +1736,7 @@ function afterPlane(r, vote = []) {
   st.plane = { r, pts: st.ze.planePoints() };
   showKv($("fit-readout"), [...planeReadout(r, vote), ...againstTrueGeometry()]);
   done("geometry");
-  selectDock("plane");
+  selectDock("plane", "geometry");
   planeView.show(r, st.plane.pts, st.scan);
   geometryChanged(true);
   drawMapOverlay();
@@ -1821,7 +1821,7 @@ async function runIndex() {
       showSweeps();
       done("index");
       drawMap();
-      selectDock("z");
+      selectDock("z", "index");
       updateEnabled();
       const R = st.results;
       let n = 0, sum = 0;
@@ -1918,12 +1918,13 @@ function drawZ() {
 
 // ── docks, enabling, files ──
 
-/** Show one of the step's views on the bench (another step's is not shown, nor taken as the
- *  view to come back to). */
-function selectDock(kind) {
+/** Show one of a step's views on the bench: the step shown, or `step`, whose view it becomes to
+ *  come back to (a fit or indexing that ends while another step is shown leaves that one's). */
+function selectDock(kind, step = app.dataset.tab || "data") {
   const tab = app.dataset.tab || "data";
-  if (!BENCH[tab].includes(kind)) return;
-  st.bench[tab] = kind;
+  if (!BENCH[step].includes(kind)) return;
+  st.bench[step] = kind;
+  if (step !== tab) return;
   for (const b of $("dock-kind").children) b.setAttribute("aria-pressed", String(b.dataset.dock === kind));
   for (const k of ["bg", "votes", "plane", "master", "z"]) $(`dock-${k}`).hidden = k !== kind;
   $("dock-meta").textContent = "";
