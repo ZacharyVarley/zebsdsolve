@@ -232,6 +232,8 @@ function selectTab(name) {
   if (name === "simulate" && st.sim) st.masterSrc = -1;
   if (votes) selectDock(name === "geometry" && st.plane && !st.votes ? "plane" : st.bench[name]);
   if (name === "simulate") showEnergy();
+  // (the Geometry step sets the pattern beside its simulation under the file's centre too)
+  if (name === "geometry" && st.scan && !st.busy && st.cellSims && !st.cellSims.file && fileCentreDiffers()) showCell();
 }
 
 const done = (name, on = true) => { $(`tab-${name}`).dataset.done = on ? "1" : "0"; };
@@ -416,6 +418,8 @@ function showResolution() {
   $("pat-full").disabled = b === 1;
   $("pat-full-box").dataset.off = b === 1 ? "1" : "0";
   if (!s) return;
+  // (the pattern's tiles take its shape)
+  $("stage").style.setProperty("--pat-aspect", String(Math.max(0.5, Math.min(2.5, s.patW / s.patH))));
   const sel = $("bin-choices");
   const whole = [];
   for (let k = 1; k <= 32; k++) if (s.patH % k === 0 && s.patW % k === 0 && s.patH / k >= 8 && s.patW / k >= 8) whole.push(k);
@@ -1455,9 +1459,9 @@ function scoreMask(h, w) {
 function showSimChoice() {
   clearInterval(st.pcTimer);
   const c = st.cellSims, sel = $("pat-sim-show"), tag = $("pat-sim-tag");
-  const other = !!(c && c.file);
-  const why = !st.pcFile ? " (none)" : other || !c ? "" : " (= current)";
-  for (const o of sel.options) if (o.value !== "now") { o.disabled = !other; o.textContent = o.value === "file" ? `file PC${why}` : "flicker"; }
+  const differs = !!st.scan && fileCentreDiffers(), other = !!(c && c.file);
+  const why = !st.pcFile ? " (none)" : differs ? "" : " (= current)";
+  for (const o of sel.options) if (o.value !== "now") { o.disabled = !differs; o.textContent = o.value === "file" ? `file PC${why}` : "flicker"; }
   const show = other ? st.simShow : "now";
   sel.value = show;
   sel.disabled = !c;
@@ -1559,8 +1563,9 @@ async function showCell() {
       if (run !== st.showRun) return;
       const proc = stage === "filtered" ? exp : await st.ze.pattern(cell, "filtered", full);
       if (run !== st.showRun) return;
-      // (and under the file's centre, when it gave another: not while a job runs)
-      const file = st.busy ? null : await fileSimOf(cell, full);
+      // (and under the file's centre, when it gave another and it is asked for: on the Geometry
+      // step, or chosen under the simulation; not while a job runs)
+      const file = st.busy || (st.simShow === "now" && app.dataset.tab !== "geometry") ? null : await fileSimOf(cell, full);
       if (run !== st.showRun) return;
       // each against the pattern, zero-mean and unit-norm under the mask (what the NCC compares)
       const a = unitUnder(proc, mask), b = unitUnder(sim, mask), bf = file ? unitUnder(file, mask) : null;
@@ -2729,7 +2734,11 @@ function updateWiring() {
   $("pat-live").addEventListener("change", showCell);
   $("pat-cmp").addEventListener("change", (e) => { st.cmp.mode = e.target.value; drawCompare(); });
   // the simulation under either centre, or both in turn; a click on it holds the one on screen, or switches
-  $("pat-sim-show").addEventListener("change", (e) => { st.simShow = e.target.value; showSimChoice(); });
+  $("pat-sim-show").addEventListener("change", (e) => {
+    st.simShow = e.target.value;
+    // (the file's simulation is made when it is first asked for)
+    if (st.simShow !== "now" && st.cellSims && !st.cellSims.file && fileCentreDiffers()) showCell(); else showSimChoice();
+  });
   $("pat-sim-well").addEventListener("click", () => {
     if (!st.cellSims || !st.cellSims.file) return;
     st.simShow = st.simShow === "flicker" ? st.simOn : st.simShow === "file" ? "now" : "file";

@@ -311,10 +311,11 @@ input.slide:disabled { visibility: hidden; }
 .progress > span { display: block; height: 100%; width: 0; background: var(--accent); box-shadow: 0 0 6px rgba(214, 176, 100, .55); transition: width .15s; }
 
 /* ── stage: the map and the selected pattern side by side, the step's views (the bench) the
-   whole width under them; two bars to drag between them. The pattern's four tiles are square
-   by default: the pane is as wide as the row above the bench is tall, less its bar. ── */
+   whole width under them; two bars to drag between them. The pattern's four tiles take the
+   pattern's shape by default (--pat-aspect, its width over its height): the pane is as wide as
+   the row above the bench is tall, less its bar, times that, and at most half the stage. ── */
 .stage { --bench: var(--bench-h, 42vh); min-width: 0; min-height: 0; display: grid; background: var(--line);
-  grid-template-columns: minmax(280px, 1fr) 4px minmax(240px, min(var(--cell-w, calc(100vh - var(--bench) - 4px - var(--bar) - 1px)), calc(100% - 290px)));
+  grid-template-columns: minmax(280px, 1fr) 4px minmax(240px, min(var(--cell-w, min(calc((100vh - var(--bench) - 4px - var(--bar) - 1px) * var(--pat-aspect, 1)), 50%)), calc(100% - 290px)));
   grid-template-rows: minmax(140px, 1fr) 4px minmax(110px, min(var(--bench), calc(100% - 150px)));
   grid-template-areas: "map sv side" "sh sh sh" "dock dock dock"; }
 /* no scan open: no pattern to show, so no pattern pane */
@@ -455,7 +456,7 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 .dock-view[data-empty="1"] > .well { display: none; }
 .dock-view[data-empty="0"] > #master-hint { display: none; }
 /* the background: the static background and the noise map square, the noise curve the rest */
-.bg-view { flex: 1; min-height: 0; display: grid; grid-template-columns: min(100cqh, 26%) min(100cqh, 26%) minmax(0, 1fr); gap: 1px; background: var(--line); }
+.bg-view { flex: 1; min-height: 0; display: grid; grid-template-columns: min(calc(100cqh * var(--pat-aspect, 1)), 30%) min(calc(100cqh * var(--pat-aspect, 1)), 30%) minmax(0, 1fr); gap: 1px; background: var(--line); }
 .bg-view .chart-tile .well canvas { image-rendering: auto; object-fit: fill; }
 /* a view's own controls, under the bench's bar */
 .view-bar { flex: none; display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; padding: 4px 8px; border-bottom: 1px solid var(--line-soft); background: var(--bg); }
@@ -568,10 +569,11 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 .dropveil { position: fixed; inset: 0; background: rgba(10, 10, 11, .84); display: flex; align-items: center; justify-content: center; z-index: 10; backdrop-filter: blur(2px); }
 .dropveil > div { border: 2px dashed var(--accent-line); border-radius: 12px; padding: 40px 56px; color: var(--accent-ink); font-size: 15px; max-width: 70%; text-align: center; }
 
-/* a narrow window: the panes one under another, as tall as they come */
+/* a narrow window: the panes one under another, each tall enough to use, the stage scrolling */
 @media (max-width: 1100px) {
-  .stage, .app[data-tab="simulate"] .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "map" "side" "dock"; gap: 1px; }
-  .app[data-tab="simulate"] .stage { grid-template-rows: 0 minmax(0, 1fr) minmax(0, 1.2fr); }
+  .stage, .app[data-scan] .stage, .app[data-tab="simulate"] .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: 62vh 56vh 66vh; grid-template-areas: "map" "side" "dock"; gap: 1px; overflow-y: auto; }
+  .app[data-scan="0"] .stage { grid-template-rows: 62vh 0 66vh; }
+  .app[data-tab="simulate"] .stage { grid-template-rows: 0 minmax(0, 1fr) minmax(0, 1.2fr); overflow-y: hidden; }
   .split, .app[data-tab="simulate"] .split-v { display: none; }
 }
 label.check[data-off="1"] { opacity: .4; }
