@@ -1795,7 +1795,8 @@ async function runIndex() {
         if (!st.stop) status(eta ? `indexing… · ~${eta} left${s.sweeps > 1 ? " this sweep" : ""}` : "indexing…");
         progress(s.done / Math.max(s.total, 1));
         showKv($("index-readout"), [...(s.sweeps > 1 ? [["sweep", `${s.sweep + 1} / ${s.sweeps} · ${sweepLabel(s)}`, "wide"]] : []),
-          ["indexed", `${s.done.toLocaleString()} / ${s.total.toLocaleString()}`], ["rate", `${Math.round(visited / Math.max(dt, 1e-6)).toLocaleString()}/s`],
+          // (a large scan's count takes the row's whole width)
+          ...(() => { const v = `${s.done.toLocaleString()} / ${s.total.toLocaleString()}`; return [["indexed", v, v.length > 13 ? "wide" : ""]]; })(), ["rate", `${Math.round(visited / Math.max(dt, 1e-6)).toLocaleString()}/s`],
           ...(eta ? [["left", `~${eta}${s.sweeps > 1 ? " this sweep" : ""}`, "wide"]] : []),
           ["accepted", `${s.accepted.toLocaleString()} / ${s.region.toLocaleString()} (${acceptText()})`, "wide"]]);
         // The map follows, at most every 250 ms and no more often than keeps its drawing to a
@@ -1885,17 +1886,23 @@ function drawZ() {
   const [q0, q1] = quantiles(Float32Array.from(zs), 0.002, 0.998);
   const lo = Math.min(q0, 0, t) - 1, hi = Math.max(q1, t) + 1;
   const phases = st.ze ? st.ze.phases : [];
-  const np = Math.max(1, phases.length, ...of.map((p) => p + 1));
+  // (counted, not spread into Math.max: a scan's cells overflow the call stack)
+  let np = Math.max(1, phases.length);
+  for (const p of of) if (p >= np) np = p + 1;
   const pad = { l: 58, r: 16, t: 24, b: 38 };
   const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
   const nb = Math.max(20, Math.min(120, Math.floor(pw / 7)));
   const counts = Array.from({ length: np }, () => new Float64Array(nb));
   const each = new Float64Array(np);
-  let accepted = 0;
+  // (the few beyond the window are counted at its ends, not piled into its end bars)
+  let accepted = 0, below = 0, above = 0;
   zs.forEach((z, i) => {
     if (z >= t) accepted++;
-    counts[of[i]][Math.max(0, Math.min(nb - 1, Math.floor(((z - lo) / (hi - lo)) * nb)))]++;
     each[of[i]]++;
+    const b = Math.floor(((z - lo) / (hi - lo)) * nb);
+    if (b < 0) below++;
+    else if (b >= nb) above++;
+    else counts[of[i]][b]++;
   });
   let top = 1;
   for (let b = 0; b < nb; b++) { let c = 0; for (let p = 0; p < np; p++) c += counts[p][b]; top = Math.max(top, c); }
@@ -1934,7 +1941,16 @@ function drawZ() {
   ctx.strokeStyle = "#e6e6e8";
   ctx.beginPath(); ctx.moveTo(tx, pad.t - 4); ctx.lineTo(tx, pad.t + ph); ctx.stroke();
   ctx.fillStyle = "#e6e6e8"; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
-  ctx.fillText(st.settings.accept_nmi > 0 ? `NMI ≥ ${st.settings.accept_nmi}  (z ${t.toFixed(1)})` : `z ≥ ${t}`, tx + 5, pad.t - 8);
+  const named = st.settings.accept_nmi > 0 ? `NMI ≥ ${st.settings.accept_nmi}  (z ${t.toFixed(1)})` : `z ≥ ${t}`;
+  ctx.fillText(named, tx + 5, pad.t - 8);
+  // the cells beyond the window, counted on the same line at its ends (clear of the threshold's name)
+  ctx.fillStyle = "#9d9da4";
+  if (below) {
+    const say = `← ${below.toLocaleString()}`, w = ctx.measureText(say).width;
+    const end = tx + 5 + ctx.measureText(named).width;
+    ctx.fillText(say, pad.l + 2 + w > tx - 4 && pad.l + 2 < end + 12 ? end + 12 : pad.l + 2, pad.t - 8);
+  }
+  if (above) { ctx.textAlign = "right"; ctx.fillText(`${above.toLocaleString()} →`, pad.l + pw, pad.t - 8); }
   // z along the bottom, and the axes' names
   ctx.fillStyle = "#9d9da4"; ctx.textAlign = "center"; ctx.textBaseline = "top";
   const xt = ticks(lo, hi, Math.max(4, Math.min(14, Math.floor(pw / 70))));
@@ -1961,7 +1977,7 @@ function drawZ() {
   }
   const sorted = zs.slice().sort((a, b) => a - b);
   $("dock-meta").textContent = `${zs.length.toLocaleString()} cells  ·  median z ${sorted[sorted.length >> 1].toFixed(1)}  ·  at the threshold or above ${accepted.toLocaleString()} (${((100 * accepted) / zs.length).toFixed(1)} %)  ·  accepted ${settled.toLocaleString()}`;
-  $("dock-meta").title = "The indexed cells; the median z; those at or above the threshold; those accepted (at or above it, and settled)";
+  $("dock-meta").title = "The indexed cells; the median z; those at or above the threshold; those accepted (at or above it, and settled). Over the plot's ends: the cells beyond its window (a 500th at either end), not drawn.";
 }
 
 // ── docks, enabling, files ──

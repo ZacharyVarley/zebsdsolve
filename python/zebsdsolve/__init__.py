@@ -595,7 +595,7 @@ class Solver:
         time): rot (the sample's frame against the nominal one: azimuthal, tilt, and the scan
         rotation; radians), sample_tilt_deg (the sample tilt that tilt makes),
         step (the beam's travel for a row and for a column, as a factor on what the steps and
-        the pixel size say), skew (the scan's directions off a right angle, radians)."""
+        the pixel size say; 0 when either is unknown), skew (the scan's directions off a right angle, radians)."""
         r = _n.PlaneResult()
         self._check(self._lib.ze_fit_plane(self._e, ctypes.byref(r)), "fit_plane")
         return self._plane_result(r)

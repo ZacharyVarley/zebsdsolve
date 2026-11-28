@@ -326,7 +326,8 @@ pub fn said(P: [12]f64, geo: *const Geometry, rows: u32, cols: u32, aspect: f64,
     const lx = @sqrt(rot.dot(xs, xs));
     const ly = @sqrt(rot.dot(ys, ys));
     var out: Said = .{ .pc = at(P, r0, c0), .rot = .{ 0, 0, 0 }, .step = .{ 0, 0 }, .skew = 0 };
-    if (geo.px_um > 0 and h_px > 0) {
+    // (a file may give no step size, or no pixel size: then there is nothing to compare with, and 0)
+    if (geo.px_um > 0 and h_px > 0 and geo.step_x_um > 0 and geo.step_y_um > 0) {
         out.step = .{ lx * h_px * geo.px_um / geo.step_y_um, ly * h_px * geo.px_um / geo.step_x_um };
     }
     if (!(lx > 0)) return out;
