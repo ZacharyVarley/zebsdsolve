@@ -220,7 +220,7 @@ fn valueOf(t: hdf5.Dtype, dims: []const u64, bytes: []const u8) ?W.Value {
         .uint, .int => if (t.size != 1 and t.size != 2 and t.size != 4 and t.size != 8) return null,
         .float => if (t.size != 4 and t.size != 8) return null,
         .string => if (t.size == 0) return null,
-        .vstring => unreachable,
+        .ascii, .vstring, .boolean => unreachable,
     }
     return .{ .dtype = wt, .dims = dims, .bytes = bytes };
 }

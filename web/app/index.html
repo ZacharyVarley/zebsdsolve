@@ -208,13 +208,14 @@
           <div class="row">
             <button type="button" class="needs-results" id="btn-ang" title="EDAX .ang: Bunge angles in the frame above, each orientation's representative in its phase's fundamental zone; the region of interest's cells"><svg><use href="#i-down"/></svg>.ang</button>
             <button type="button" class="needs-results" id="btn-ctf" title="Oxford .ctf: Bunge angles as for the .ang, with each phase's lattice"><svg><use href="#i-down"/></svg>.ctf</button>
+            <button type="button" class="needs-results" id="btn-h5" title="kikuchipy h5ebsd (Jackson et al. 2014, in kikuchipy's layout; kikuchipy.load reads it): every pattern as the scan stores it; the results as an orix crystal map, Bunge angles in kikuchipy's frame whatever the frame above, scores the NCC (then nmi and z), phase −1 where none was indexed; the detector with each pattern's pattern centre (Bruker's convention) and its tilt, azimuthal and twist; the static background the file stores"><svg><use href="#i-down"/></svg>.h5</button>
             <div class="menu" id="export-more">
-              <button type="button" class="needs-results" id="btn-export-more" aria-haspopup="menu" aria-expanded="false" aria-controls="export-more-list" title="Other formats">other<svg class="caret"><use href="#i-caret"/></svg></button>
+              <button type="button" id="btn-export-more" aria-haspopup="menu" aria-expanded="false" aria-controls="export-more-list" title="Other formats">other<svg class="caret"><use href="#i-caret"/></svg></button>
               <div class="menu-list up" id="export-more-list" role="menu" hidden>
                 <button type="button" role="menuitem" id="btn-h5oina" title="Oxford .h5oina, for a scan opened from one: the acquisition's header, maps and images copied (not its patterns), its indexing replaced by these results in the frame found from its own orientations, each cell's pattern centre, and this engine's scores under /zebsdsolve">.h5oina<span class="key">Oxford acquisitions</span></button>
+                <button type="button" role="menuitem" id="btn-json" title="The geometry and every setting, as JSON, this app's own: dropped on the window (or opened with a scan), it brings them back">project .json<span class="key">this app's settings</span></button>
               </div>
             </div>
-            <button type="button" id="btn-json" title="The geometry and every setting, as JSON. Dropped on the window (or opened with a scan), it brings them back."><svg><use href="#i-down"/></svg>project .json</button>
           </div>
         </section>
 

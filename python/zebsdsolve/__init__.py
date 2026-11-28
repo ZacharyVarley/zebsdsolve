@@ -956,17 +956,40 @@ class Solver:
 
     def export(self, path):
         """Write the results by the path's extension: an EDAX .ang or an HKL .ctf, their
-        orientations in `frame`; or, for a scan opened from an Oxford .h5oina, an .h5oina made
+        orientations in `frame`; a kikuchipy h5ebsd (.h5, .hdf5 or .h5ebsd: the h5ebsd format
+        of Jackson et al. 2014 as kikuchipy writes it, which kikuchipy.load reads as an EBSD
+        signal): every pattern as the scan stores it, the results as an orix crystal map
+        (Bunge angles in kikuchipy's frame, the engine's; "scores" the NCC, then "nmi" and "z";
+        phase -1 where none was indexed), the detector with each pattern's pattern centre,
+        the file's static background where it stores one; or, for a scan opened from an Oxford
+        .h5oina, an .h5oina made
         from it: its header, maps and other data copied (not its patterns, nor anything else of
         more than 64 values a map cell), its indexing replaced by these results, their
         orientations in the convention found from its own (`identify_frame`, done here when no
         convention is set), each cell's pattern centre in Oxford's convention, and this engine's
         scores under /zebsdsolve."""
         ext = str(path).rsplit(".", 1)[-1].lower()
+        target = os.path.abspath(str(path))
+        if any(os.path.exists(target) and os.path.exists(p) and os.path.samefile(target, p) for p in getattr(self, "_opened", [])):
+            raise Error("export: the file would replace the scan it is made from")
+        if ext in ("h5", "hdf5", "h5ebsd"):
+            n = self._check(self._lib.ze_export_h5ebsd(self._e, None, 0), "export")
+            buf = ctypes.create_string_buffer(n)
+            self._check(self._lib.ze_export_h5ebsd(self._e, buf, n), "export")
+            scan = self.scan
+            cells = scan["rows"] * scan["cols"]
+            pb = self._check(self._lib.ze_export_h5ebsd_patterns(self._e, 0, 1, None, 0), "export")
+            # the patterns after the rest, read about 64 MiB at a time
+            step = max(1, (64 << 20) // max(pb, 1))
+            chunk = ctypes.create_string_buffer(step * pb)
+            with open(path, "wb") as f:
+                f.write(buf.raw[:n])
+                for first in range(0, cells, step):
+                    k = min(step, cells - first)
+                    self._check(self._lib.ze_export_h5ebsd_patterns(self._e, first, k, chunk, k * pb), "export")
+                    f.write(chunk.raw[: k * pb])
+            return
         if ext == "h5oina":
-            target = os.path.abspath(str(path))
-            if any(os.path.exists(target) and os.path.exists(p) and os.path.samefile(target, p) for p in getattr(self, "_opened", [])):
-                raise Error("export: the .h5oina would replace the acquisition it is made from")
             n = self._check(self._lib.ze_export_h5oina(self._e, None, 0), "export")
             buf = ctypes.create_string_buffer(n)
             self._check(self._lib.ze_export_h5oina(self._e, buf, n), "export")
@@ -975,7 +998,7 @@ class Solver:
             return
         kind = {"ang": 0, "ctf": 1}.get(ext)
         if kind is None:
-            raise Error("export writes .ang, .ctf or .h5oina")
+            raise Error("export writes .ang, .ctf, .h5 (kikuchipy h5ebsd) or .h5oina")
         n = self._check(self._lib.ze_export(self._e, kind, None, 0), "export")
         buf = ctypes.create_string_buffer(n)
         self._check(self._lib.ze_export(self._e, kind, buf, n), "export")

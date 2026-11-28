@@ -4,23 +4,29 @@
 //! 2 object headers, groups as link messages in their headers, the variable-length strings in
 //! global heap collections right after the superblock. Written against the file format specification, as
 //! io/hdf5.zig reads it, so the engine needs no HDF5 library to write either. The whole file is
-//! built in memory (results are maps, not patterns).
+//! built in memory (results are maps, not patterns), but for at most one dataset whose bytes
+//! are left out (`deferred`): its place is at the file's end, and the caller writes them there
+//! after the rest (`head`), in pieces, as patterns are read.
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
 const UNDEF: u64 = std.math.maxInt(u64);
 
-pub const Class = enum { uint, int, float, string, vstring };
+pub const Class = enum { uint, int, float, string, ascii, vstring, boolean };
 
 /// An element type: a number of 1, 2, 4 or 8 bytes (floats 4 or 8), a string of `size` bytes
-/// (UTF-8, padded with nulls), or a variable-length string (UTF-8, as h5py and Oxford's files
-/// write them; `vstr`).
+/// (UTF-8, padded with nulls; `ascii`: ASCII, as h5py writes a numpy bytes string), a
+/// variable-length string (UTF-8, as h5py and Oxford's files write them; `vstr`), or a boolean
+/// as h5py writes numpy's: an enumeration of a signed byte, FALSE 0 and TRUE 1.
 pub const Type = struct {
     class: Class,
     size: u32,
 
     pub const u8_: Type = .{ .class = .uint, .size = 1 };
+    pub const u16_: Type = .{ .class = .uint, .size = 2 };
     pub const i32_: Type = .{ .class = .int, .size = 4 };
+    pub const i64_: Type = .{ .class = .int, .size = 8 };
+    pub const bool_: Type = .{ .class = .boolean, .size = 1 };
     pub const u32_: Type = .{ .class = .uint, .size = 4 };
     pub const f32_: Type = .{ .class = .float, .size = 4 };
     pub const f64_: Type = .{ .class = .float, .size = 8 };
@@ -32,12 +38,18 @@ pub const Type = struct {
         return .{ .class = .string, .size = @intCast(@max(len, 1)) };
     }
 
+    /// An ASCII string of `len` bytes, padded with nulls (numpy's "S<len>").
+    pub fn ascii(len: usize) Type {
+        return .{ .class = .ascii, .size = @intCast(@max(len, 1)) };
+    }
+
     fn valid(self: Type) bool {
         return switch (self.class) {
             .uint, .int => self.size == 1 or self.size == 2 or self.size == 4 or self.size == 8,
             .float => self.size == 4 or self.size == 8,
-            .string => self.size >= 1,
+            .string, .ascii => self.size >= 1,
             .vstring => self.size == 16,
+            .boolean => self.size == 1,
         };
     }
 };
@@ -62,6 +74,8 @@ const Link = struct { name: []const u8, node: *Node };
 pub const Node = struct {
     /// a dataset's value; null for a group
     value: ?Value = null,
+    /// a deferred dataset's size in bytes: its value has no bytes, they go at the file's end
+    tail: ?u64 = null,
     links: std.ArrayList(Link) = .empty,
     attrs: std.ArrayList(Attr) = .empty,
 
@@ -140,6 +154,20 @@ pub const File = struct {
         return n;
     }
 
+    /// A dataset whose bytes are not given (elements of `dtype` in `dims`): its place is at the
+    /// file's end, after `head`, for the caller to write. One a file.
+    pub fn deferred(self: *File, parent: *Node, name: []const u8, dtype: Type, dims: []const u64) !*Node {
+        if (find(parent, name) != null) return error.NameTaken;
+        if (!dtype.valid() or dtype.class == .vstring) return error.UnsupportedType;
+        var count: u64 = 1;
+        for (dims) |d| count *= d;
+        const a = self.arena.allocator();
+        const n = try a.create(Node);
+        n.* = .{ .value = .{ .dtype = dtype, .dims = try a.dupe(u64, dims), .bytes = &.{} }, .tail = count * dtype.size };
+        try parent.links.append(a, .{ .name = try a.dupe(u8, name), .node = n });
+        return n;
+    }
+
     /// A string dataset (one variable-length string, a scalar).
     pub fn text(self: *File, parent: *Node, name: []const u8, s: []const u8) !*Node {
         return self.dataset(parent, name, .{ .dtype = Type.vstr, .bytes = s });
@@ -211,13 +239,36 @@ pub const File = struct {
         return .{ .dtype = v.dtype, .dims = dims, .bytes = el };
     }
 
-    /// The file's bytes (caller frees).
+    /// The file's bytes (caller frees). A file with a deferred dataset is written by `head`.
     pub fn bytes(self: *File, gpa: Allocator) ![]u8 {
+        const h = try self.head(gpa);
+        if (h.tail_len != 0) {
+            gpa.free(h.bytes);
+            return error.DeferredData;
+        }
+        return h.bytes;
+    }
+
+    /// The file but for the deferred dataset's bytes: `bytes` (caller frees), which end where
+    /// those go (`tail_at`), and how many there are; the file is `tail_at + tail_len` long.
+    pub const Head = struct { bytes: []u8, tail_at: u64, tail_len: u64 };
+
+    pub fn head(self: *File, gpa: Allocator) !Head {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
         try out.appendNTimes(gpa, 0, HEAPS_AT);
         for (self.heaps.items) |*h| try heap(gpa, &out, h);
-        const root = try emit(gpa, &out, self.root);
+        var tail: ?Tail = null;
+        const root = try emit(gpa, &out, self.root, &tail);
+        // the deferred dataset's place: the end, its header pointed there and its checksum redone
+        try pad8(gpa, &out);
+        const tail_at: u64 = out.items.len;
+        var tail_len: u64 = 0;
+        if (tail) |t| {
+            tail_len = t.len;
+            std.mem.writeInt(u64, out.items[t.addr_at..][0..8], tail_at, .little);
+            std.mem.writeInt(u32, out.items[t.sum_at..][0..4], lookup3(out.items[t.header..t.sum_at], 0), .little);
+        }
         // superblock version 2: signature, version, sizes of offsets and lengths, flags, base
         // address, extension address, end of file, root group's header, checksum
         var sb: [48]u8 = undefined;
@@ -228,13 +279,16 @@ pub const File = struct {
         sb[11] = 0;
         std.mem.writeInt(u64, sb[12..20], 0, .little);
         std.mem.writeInt(u64, sb[20..28], UNDEF, .little);
-        std.mem.writeInt(u64, sb[28..36], out.items.len, .little);
+        std.mem.writeInt(u64, sb[28..36], tail_at + tail_len, .little);
         std.mem.writeInt(u64, sb[36..44], root, .little);
         std.mem.writeInt(u32, sb[44..48], lookup3(sb[0..44], 0), .little);
         @memcpy(out.items[0..48], &sb);
-        return out.toOwnedSlice(gpa);
+        return .{ .bytes = try out.toOwnedSlice(gpa), .tail_at = tail_at, .tail_len = tail_len };
     }
 };
+
+/// Where a deferred dataset's address goes in the head, and its header's span and checksum.
+const Tail = struct { len: u64, addr_at: usize, header: usize, sum_at: usize };
 
 // ── layout ──
 
@@ -263,13 +317,17 @@ fn heap(gpa: Allocator, out: *std.ArrayList(u8), h: *const Heap) !void {
     if (out.items.len != h.at + size) return error.BadLayout;
 }
 
-/// Write a node (its children first, then its data, then its header); returns the header's address.
-fn emit(gpa: Allocator, out: *std.ArrayList(u8), node: *Node) !u64 {
+/// Write a node (its children first, then its data, then its header); returns the header's
+/// address. A deferred dataset's address is left for `head` to fill in (`tail`).
+fn emit(gpa: Allocator, out: *std.ArrayList(u8), node: *Node, tail: *?Tail) !u64 {
     var msgs: std.ArrayList(u8) = .empty;
     defer msgs.deinit(gpa);
+    var addr_in_msgs: ?usize = null;
     if (node.value) |v| {
         var data_addr: u64 = UNDEF;
-        if (v.bytes.len != 0) {
+        if (node.tail != null) {
+            if (tail.* != null) return error.DeferredTwice;
+        } else if (v.bytes.len != 0) {
             try pad8(gpa, out);
             data_addr = out.items.len;
             try out.appendSlice(gpa, v.bytes);
@@ -287,12 +345,14 @@ fn emit(gpa: Allocator, out: *std.ArrayList(u8), node: *Node) !u64 {
         lay[0] = 3;
         lay[1] = 1;
         std.mem.writeInt(u64, lay[2..10], data_addr, .little);
-        std.mem.writeInt(u64, lay[10..18], v.bytes.len, .little);
+        std.mem.writeInt(u64, lay[10..18], node.tail orelse v.bytes.len, .little);
+        // (the message's header is 4 bytes, the address 2 into its body)
+        if (node.tail != null) addr_in_msgs = msgs.items.len + 4 + 2;
         try message(gpa, &msgs, 0x08, &lay);
     } else {
         const addrs = try gpa.alloc(u64, node.links.items.len);
         defer gpa.free(addrs);
-        for (node.links.items, addrs) |l, *a| a.* = try emit(gpa, out, l.node);
+        for (node.links.items, addrs) |l, *a| a.* = try emit(gpa, out, l.node, tail);
         // link info, version 0: no creation order, no dense storage
         var li: [18]u8 = undefined;
         li[0] = 0;
@@ -348,6 +408,8 @@ fn emit(gpa: Allocator, out: *std.ArrayList(u8), node: *Node) !u64 {
     try out.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToLittle(u32, @intCast(msgs.items.len))));
     try out.appendSlice(gpa, msgs.items);
     const sum = lookup3(out.items[start..], 0);
+    // (the messages start 10 bytes in: the signature, version, flags and the chunk's size)
+    if (addr_in_msgs) |m| tail.* = .{ .len = node.tail.?, .addr_at = start + 10 + m, .header = start, .sum_at = out.items.len };
     try out.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToLittle(u32, sum)));
     return addr;
 }
@@ -375,19 +437,31 @@ fn dataspace(gpa: Allocator, dims: []const u64) ![]u8 {
 fn datatype(gpa: Allocator, t: Type) ![]u8 {
     var m: std.ArrayList(u8) = .empty;
     errdefer m.deinit(gpa);
+    if (t.class == .boolean) {
+        // an enumeration (class 8, version 1) of two members over a signed byte: its base type,
+        // the names (each null-terminated, padded to 8 bytes), then the values
+        try m.appendSlice(gpa, &.{ 0x18, 2, 0, 0, 1, 0, 0, 0 });
+        try m.appendSlice(gpa, &.{ 0x10, 0x08, 0, 0, 1, 0, 0, 0, 0, 0, 8, 0 });
+        try m.appendSlice(gpa, "FALSE\x00\x00\x00TRUE\x00\x00\x00\x00");
+        try m.appendSlice(gpa, &.{ 0, 1 });
+        return m.toOwnedSlice(gpa);
+    }
     const cls: u8 = switch (t.class) {
         .uint, .int => 0,
         .float => 1,
-        .string => 3,
+        .string, .ascii => 3,
         .vstring => 9,
+        .boolean => unreachable,
     };
     const bits: [3]u8 = switch (t.class) {
         .uint => .{ 0, 0, 0 },
         .int => .{ 0x08, 0, 0 },
         // IEEE: mantissa normalized with an implied bit; the sign's bit
         .float => .{ 0x20, @intCast(8 * t.size - 1), 0 },
-        // null padded, UTF-8
+        // null padded, UTF-8; null padded, ASCII
         .string => .{ 0x11, 0, 0 },
+        .ascii => .{ 0x01, 0, 0 },
+        .boolean => unreachable,
         // a string, null terminated, UTF-8
         .vstring => .{ 0x01, 0x01, 0 },
     };
@@ -406,7 +480,8 @@ fn datatype(gpa: Allocator, t: Type) ![]u8 {
             try m.appendSlice(gpa, if (double) &[_]u8{ 52, 11, 0, 52 } else &[_]u8{ 23, 8, 0, 23 });
             try m.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToLittle(u32, if (double) 1023 else 127)));
         },
-        .string => {},
+        .string, .ascii => {},
+        .boolean => unreachable,
         // of bytes (an unsigned byte, as libhdf5 has a variable-length string's characters)
         .vstring => try m.appendSlice(gpa, &.{ 0x10, 0, 0, 0, 1, 0, 0, 0, 0, 0, 8, 0 }),
     }

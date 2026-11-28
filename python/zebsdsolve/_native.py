@@ -186,6 +186,8 @@ _SIGS = {
     "ze_ipf_key": ([P, U32, U32, U32, u8p, SZ, f32p], I32),
     "ze_export": ([P, U32, P, SZ], I64),
     "ze_export_h5oina": ([P, P, SZ], I64),
+    "ze_export_h5ebsd": ([P, P, SZ], I64),
+    "ze_export_h5ebsd_patterns": ([P, ctypes.c_uint64, ctypes.c_uint64, P, SZ], I64),
     "ze_identify_frame": ([P, f64p, i32p, ctypes.c_uint64, ctypes.c_char_p, SZ], I64),
     "ze_frame": ([P, ctypes.c_char_p, SZ], SZ),
     "ze_stored_orientations": ([P, f64p, i32p, ctypes.c_uint64], I32),

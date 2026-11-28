@@ -119,7 +119,7 @@ function deviceLost({ reason, message }) {
     "btn-roi", "btn-roi-clear", "pat-live", "file-scan", "file-phase", "file-ang", "bin-choices", "btn-stop"]) $(id).disabled = true;
   for (const control of document.querySelectorAll(".panel .fields input, .panel .fields select, .panel .tri input, #phases input, #phases button, #btn-add-ang")) control.disabled = true;
   if (st.busy || !st.results?.phase.some((phase) => phase >= 0)) {
-    for (const id of ["btn-ang", "btn-ctf"]) $(id).disabled = true;
+    for (const id of ["btn-ang", "btn-ctf", "btn-h5"]) $(id).disabled = true;
     $("btn-h5oina").disabled = true;
   }
   const { batch, tile_mb } = st.settings;
@@ -2084,7 +2084,8 @@ function updateEnabled() {
   // (an .h5oina is made from the acquisition it was opened from, read again: not after a lost device)
   $("btn-h5oina").disabled = !canExport || st.gpuLost || st.scan?.format !== "Oxford h5oina";
   updateMapKinds();
-  $("btn-json").disabled = !st.scan;
+  // (the other formats' menu holds the project's settings too, which need only a scan)
+  $("btn-json").disabled = $("btn-export-more").disabled = !st.scan;
   // (the map's own tools wait for a map)
   $("btn-roi").disabled = !st.scan || st.gpuLost;
   $("btn-key").disabled = !st.scan;
@@ -2745,6 +2746,13 @@ function updateWiring() {
   $("btn-stop").addEventListener("click", () => { st.stop = true; st.ze.cancel(); status("stopping…"); });
   $("btn-ang").addEventListener("click", () => download(st.scanName.replace(/\.[^.]+$/, "") + ".ang", st.ze.exportText("ang"), "text/plain"));
   $("btn-ctf").addEventListener("click", () => download(st.scanName.replace(/\.[^.]+$/, "") + ".ctf", st.ze.exportText("ctf"), "text/plain"));
+  // the kikuchipy h5ebsd: the head, then the patterns read in pieces (the progress bar follows)
+  $("btn-h5").addEventListener("click", () => busy("exporting .h5…", async () => {
+    const base = st.scanName.replace(/\.[^.]+$/, "");
+    const name = `${base}.h5` === st.scanName ? `${base}-indexed.h5` : `${base}.h5`;
+    const blob = await st.ze.exportH5ebsd((done, total) => progress(done / total));
+    download(name, blob, "application/x-hdf5");
+  }));
   $("btn-h5oina").addEventListener("click", () => busy("exporting .h5oina…", async () => {
     const bytes = await st.ze.exportH5oina();
     download(st.scanName.replace(/\.[^.]+$/, "") + "-indexed.h5oina", bytes, "application/x-hdf5");

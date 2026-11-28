@@ -1437,6 +1437,40 @@ export class Zebsdsolve {
     }));
   }
 
+  /** The results with the patterns as a kikuchipy h5ebsd file (python: Solver.export to .h5):
+   *  every pattern as the scan stores it, the results as an orix crystal map (Bunge angles in
+   *  kikuchipy's frame, the engine's; "scores" the NCC), the detector with each pattern's
+   *  pattern centre, the file's static background; kikuchipy.load reads it. Resolves to a Blob,
+   *  made of the file's head and then its patterns a few tens of megabytes at a time (each
+   *  piece handed to the browser's blob store as it is read, so a scan larger than memory can
+   *  be written); `progress(done, total)` hears of each piece. */
+  exportH5ebsd(progress = null) {
+    return this._serial(async () => {
+      const head = await this._frame(async (f) => {
+        const n = this._check(await this.x.ze_export_h5ebsd(this.e, 0, 0), "export");
+        const p = f.alloc(n);
+        this._check(await this.x.ze_export_h5ebsd(this.e, p, n), "export");
+        return new Uint8Array(this.mem, p, n).slice();
+      });
+      const parts = [new Blob([head])];
+      const s = this.scan;
+      const cells = s.rows * s.cols;
+      const pb = this._check(await this.x.ze_export_h5ebsd_patterns(this.e, 0n, 1n, 0, 0), "export");
+      const step = Math.max(1, Math.floor((32 << 20) / Math.max(pb, 1)));
+      for (let first = 0; first < cells; first += step) {
+        const k = Math.min(step, cells - first);
+        const piece = await this._frame(async (f) => {
+          const p = f.alloc(k * pb);
+          this._check(await this.x.ze_export_h5ebsd_patterns(this.e, BigInt(first), BigInt(k), p, k * pb), "export");
+          return new Blob([new Uint8Array(this.mem, p, k * pb)]);
+        });
+        parts.push(piece);
+        if (progress) progress(first + k, cells);
+      }
+      return new Blob(parts, { type: "application/x-hdf5" });
+    });
+  }
+
   /** The reference frame convention a maker's orientations are in, found against the results:
    *  from `euler` (Bunge, radians, 3 per map cell) and `phase` (a label per cell, negative: not
    *  indexed), or with neither the scan file's own. Resolves to { frame, cells, within,

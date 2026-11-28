@@ -416,6 +416,26 @@ try {
     && fr.line === "# FRAME: X +y Y -x Z +z, active, X||a Z||c*"
     && fr.back.axes.join() === "2,-1,3" && fr.back.active && fr.back.mis < 1e-4 && fr.back.median < 0.01 && fr.after === "X +x Y +y Z +z, passive, X||a Z||c*"
     && /NotAnOxfordAcquisition/.test(fr.h5oina) && fr.h5oinaOff, JSON.stringify(fr));
+  // the kikuchipy h5ebsd: an HDF5 file whose end is every pattern as the scan stores it, the
+  // same whatever frame the .ang and .ctf are written in (kikuchipy's is the format's own)
+  const h5 = await evaluate(`
+    const ze = window.ze;
+    let pieces = 0;
+    const plain = new Uint8Array(await (await ze.exportH5ebsd(() => pieces++)).arrayBuffer());
+    ze.frame = { axes: [2, -1, 3], active: true, crystal: "x_a_z_cstar" };
+    const framed = new Uint8Array(await (await ze.exportH5ebsd()).arrayBuffer());
+    ze.frame = null;
+    const n = 4125, pb = 60 * 60;
+    const last = await ze.pattern(n - 1, "stored", true);
+    const tail = plain.subarray(plain.length - pb);
+    const text = new TextDecoder("latin1").decode(plain.subarray(0, plain.length - n * pb));
+    return { sig: [...plain.subarray(0, 8)].join(), eof: Number(new DataView(plain.buffer).getBigUint64(28, true)), size: plain.length, head: plain.length - n * pb,
+      lastAsStored: [...tail].every((v, i) => v === last[i]), sameFramed: framed.length === plain.length && framed.every((v, i) => v === plain[i]), pieces,
+      names: ["kikuchipy", "orix", "Scan 1", "patterns", "crystal_map", "pcx", "static_background", "scores", "Ni_master_20kV", "m-3m"].filter((w) => !text.includes(w)),
+      enabled: !document.getElementById("btn-h5").disabled };`);
+  check("the .h5 is a kikuchipy h5ebsd: its header, then every pattern as stored",
+    h5.sig === "137,72,68,70,13,10,26,10" && h5.eof === h5.size && h5.head > 0 && h5.head < 2e6 && h5.lastAsStored && h5.sameFramed && h5.pieces >= 1 && !h5.names.length && h5.enabled,
+    `${(h5.size / 1e6).toFixed(2)} MB, ${(h5.head / 1e3).toFixed(0)} kB before the patterns, in ${h5.pieces} piece(s)${h5.names.length ? `; missing ${h5.names.join(", ")}` : ""}`);
   // the File menu: its items, the theme (the chrome light, the wells as they were), and the
   // conventions drawn, the scan's own among them
   const menu = await evaluate(`
@@ -458,14 +478,14 @@ try {
     && menu.entries.join() === "scan,engine,oxford,bruker,edax,emsoft" && menu.first === "scan" && /not identified/.test(menu.scanKv) && /from top ÷ height/.test(menu.scanKv)
     && /X \+y · Y −x · Z \+z/.test(menu.oxKv) && /from bottom ÷ width/.test(menu.oxKv) && /X ∥ a\*, Z ∥ c/.test(menu.oxKv) && menu.axes === 3 && menu.labels === "XYZ" && Object.values(menu.overlaps).every((n) => n === 0),
     JSON.stringify(menu));
-  // the menus' places: the File menu (three bars) left of the name; .h5oina under the export's
-  // "other"; the method's own parameters under it, swapped as it changes; the sweeps under Advanced
+  // the menus' places: the File menu (three bars) left of the name; .h5oina and the project's
+  // .json under the export's "other"; the method's own parameters under it, swapped as it changes; the sweeps under Advanced
   const ui = await evaluate(`
     const row = document.querySelector(".brand-row");
     const order = [...row.children].map((c) => c.id || c.className);
     const bars = !!document.querySelector("#btn-file use[href='#i-menu']") && document.getElementById("btn-file").textContent.trim() === "";
     const more = document.getElementById("export-more-list");
-    const inMore = more.contains(document.getElementById("btn-h5oina"));
+    const inMore = more.contains(document.getElementById("btn-h5oina")) && more.contains(document.getElementById("btn-json"));
     const shown = () => [...document.querySelectorAll('.fields[data-group="index"] .field')].filter((f) => !f.hidden).map((f) => f.dataset.key).join();
     const pick = async (v) => { const sel = document.querySelector('.field[data-key="method"] select'); sel.value = v; sel.dispatchEvent(new Event("change")); await new Promise((r) => setTimeout(r, 200)); return shown(); };
     const methods = { spherical: shown(), dictionary: await pick("dictionary"), pca: await pick("pca") };

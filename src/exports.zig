@@ -834,6 +834,39 @@ export fn ze_export_h5oina(e: *Engine, buf: ?[*]u8, cap: usize) i64 {
     return @intCast(n);
 }
 
+/// The results with the patterns as a kikuchipy h5ebsd file (kikuchipy_h5ebsd.zig), but for
+/// the patterns, which go at its end (ze_export_h5ebsd_patterns). With a null buf it makes it
+/// and returns its size, holding it for the next call, which copies it into buf (when cap
+/// suffices) and lets it go.
+export fn ze_export_h5ebsd(e: *Engine, buf: ?[*]u8, cap: usize) i64 {
+    if (buf == null or e.export_held.len == 0) {
+        e.gpa.free(e.export_held);
+        e.export_held = &.{};
+        e.export_held = @import("kikuchipy_h5ebsd.zig").head(e) catch |err| return failed(e, "export_h5ebsd", err);
+    }
+    const n = e.export_held.len;
+    if (buf) |b| {
+        if (cap < n) return failed(e, "export_h5ebsd", error.BufferTooSmall);
+        @memcpy(b[0..n], e.export_held);
+        e.gpa.free(e.export_held);
+        e.export_held = &.{};
+    }
+    return @intCast(n);
+}
+
+/// The kikuchipy h5ebsd file's patterns [first, first + count) as the scan stores them, to
+/// follow its head and each other. Returns their size; they are read into buf when cap
+/// suffices.
+export fn ze_export_h5ebsd_patterns(e: *Engine, first: u64, count: u64, buf: ?[*]u8, cap: usize) i64 {
+    const k = @import("kikuchipy_h5ebsd.zig");
+    const n = count * (k.patternBytes(e) catch |err| return failed(e, "export_h5ebsd", err));
+    if (buf) |b| {
+        if (cap < n) return failed(e, "export_h5ebsd", error.BufferTooSmall);
+        k.patterns(e, first, count, b[0..@intCast(n)]) catch |err| return failed(e, "export_h5ebsd", err);
+    }
+    return @intCast(n);
+}
+
 fn frameJson(w: *std.Io.Writer, f: convention.Frame) !void {
     try w.writeAll("{\"axes\":");
     try std.json.Stringify.value(f.axes, .{}, w);
