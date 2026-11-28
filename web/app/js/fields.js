@@ -51,9 +51,9 @@ export const FIELDS = {
       hint: "Which stages use the stored detector pixels after a reduced-resolution search. Set Reduce by to 1 to use the stored pixels for search, refinement and scoring." },
   ],
   noise: [
-    { key: "noise_a", label: "a", type: "num", step: 0.001, min: 0, hint: "The noise of a stored pixel against its mean: variance = a × mean + b, in the levels the scan stores. a is the shot noise's: the levels one electron's worth of signal makes. Fit noise measures it from the scan." },
-    { key: "noise_b", label: "b", type: "num", step: 0.1, hint: "The rest of the noise's variance: read noise and quantization, less a × the camera's offset (an offset below the signal makes it negative)." },
-    { key: "anscombe", label: "Anscombe", type: "bool", when: (s) => s.noise_a > 0, hint: "The generalized Anscombe transform: every pattern, as it is read, becomes 2/a √(a z + 3a²/8 + b), whose noise is the same in every pixel. The averaging, the backgrounds, the filters and the correlation then work on it. It weighs pixels by what they tell where a detector's noise is mostly shot noise and its patterns' brightness varies much; with a and b at 0, nothing." },
+    { key: "noise_a", label: "a", type: "num", step: 0.001, min: 0, hint: "The noise of a stored pixel against its mean: variance = a × mean + b, in the levels the scan stores. a is the shot noise's: the levels one electron's worth of signal makes. 0: the scan's own, as measured (below)." },
+    { key: "noise_b", label: "b", type: "num", step: 0.1, when: (s) => s.noise_a > 0, hint: "The rest of the noise's variance: read noise and quantization, less a × the camera's offset (an offset below the signal makes it negative)." },
+    { key: "anscombe", label: "Anscombe", type: "bool", hint: "The generalized Anscombe transform: every pattern, as it is read, becomes 2/a √(a z + 3a²/8 + b), whose noise is the same in every pixel. The averaging, the backgrounds, the filters and the correlation then work on it. It weighs pixels by what they tell where a detector's noise is mostly shot noise and its patterns' brightness varies much; with a and b at 0, nothing." },
     { key: "noise_quads", label: "quads", type: "int", min: 8, max: 65536, hint: "Quads of neighbouring patterns the noise is measured on: three side by side along a map row and the middle's neighbour in the next row, on a lattice over the map; the more alike half is used. Fewer for large patterns." },
   ],
   nlpar: [
@@ -64,7 +64,7 @@ export const FIELDS = {
   ],
   bgstatic: [
     { key: "static_background", label: "static", type: "enum", options: [["none", "none"], ["average", "average"], ["file", "file"]], hint: "Subtract a static background: the average of patterns spread over the whole map, or the image the file stores." },
-    { key: "static_patterns", label: "patterns", type: "int", min: 1, when: (s) => s.static_background === "average", hint: "How many patterns the average is taken over, on a lattice over the map (all of them when the map has fewer)." },
+    { key: "static_patterns", label: "patterns", type: "int", min: 0, when: (s) => s.static_background === "average", hint: "How many patterns the average is taken over, on a lattice over the map (all of them when the map has fewer). 0: every pattern, up to 65 536. The average's own noise is in every pattern it is subtracted from: Noise below says how it compares with one pattern's." },
   ],
   bgdynamic: [
     { key: "dynamic_background", label: "dynamic", type: "enum", options: ["none", "subtract", "divide"], hint: "Then use a Gaussian-blurred copy of each pattern as its own background." },
@@ -86,8 +86,9 @@ export const FIELDS = {
     { key: "mask_radius", label: "radius", type: "num", step: 0.05, min: 0.1, when: (s) => s.mask, hint: "The mask's radius as a fraction of half the pattern's smaller side." },
   ],
   master: [
-    { key: "pixel_angle_deg", label: "pixel °", type: "num", step: 0.01, min: 0, hint: "Angular width of one stored detector pixel: what converts the pattern filters' pixel sizes to sizes on the sphere. 0: from the geometry, the pixel at the pattern centre." },
-    { key: "master_smooth", label: "smooth px", type: "num", step: 0.05, min: 0, hint: "Gaussian smoothing on the sphere, as a sigma in pixels of the pattern being compared. A detector pixel averages the sphere over its footprint; 0.3 is about a square pixel's spread." },
+    { key: "master_antialias", label: "anti-alias", type: "bool", hint: "A detector pixel averages the master over its footprint, k × k master pixels: largest at the pattern centre, smaller towards the edges. Each pixel reads the master smoothed by the Gaussian whose spread is that box's, less a master pixel's own (sigma² = (k² − 1) / 12): none where a pixel is no larger than a master pixel. Smoothings a factor √2 apart are kept, and each pixel reads the nearest. Off: the master sampled at pixel centres, which aliases where pixels are large." },
+    { key: "master_smooth", label: "extra px", type: "num", step: 0.05, min: 0, hint: "More smoothing on top, as a sigma in pixels of the pattern being compared, the same everywhere on the detector (a screen's or a lens's spread, or a master sharper than the patterns). 0: none." },
+    { key: "pixel_angle_deg", label: "pixel °", type: "num", step: 0.01, min: 0, hint: "Angular width of one stored detector pixel at the pattern centre: what converts pixel sizes to sizes on the sphere (the footprints, CLAHE's tiles, the band pass). 0: from the geometry." },
   ],
   // the pattern-centre search: the range it starts from, its slices and its tiers
   pcrange: [

@@ -414,7 +414,7 @@ const SYNC_EXPORTS = new Set(["ze_alloc", "ze_free", "ze_version", "ze_create", 
   "ze_index_status", "ze_tune_begin", "ze_tune_report", "ze_pixel_angle", "ze_lattice", "ze_sweep", "ze_pc_level_count", "ze_pc_level", "ze_pc_level_scores", "ze_pc_level_ballots",
   "ze_gpu_counts", "ze_profile", "ze_profile_report", "ze_compile_wgsl", "ze_plane_points",
   "ze_sim_read_cif", "ze_sim_set_crystal", "ze_sim_edit_crystal", "ze_sim_crystal", "ze_sim_sheets", "ze_sim_add_phase", "ze_sim_npz",
-  "ze_cell_info", "ze_sim_energy", "ze_noise_curve"]);
+  "ze_cell_info", "ze_sim_energy", "ze_noise_curve", "ze_smoothing", "ze_noise_report", "ze_noise_phase_count", "ze_noise_phase"]);
 
 // Struct layouts (src/engine.zig, geometry.zig, pcfit.zig, planefit.zig): [name, type, byte offset].
 const SCAN = [["rows", "u32", 0], ["cols", "u32", 4], ["patH", "u32", 8], ["patW", "u32", 12], ["pixel", "u32", 16],
@@ -442,6 +442,10 @@ const PC_RESULT_SIZE = 80;
 const NOISE_REPORT = [["a", "f64", 0], ["b", "f64", 8], ["rowSd", "f64", 16], ["colSd", "f64", 24], ["rowExcess", "f64", 32], ["colExcess", "f64", 40],
   ["corrX", "f64", 48], ["corrY", "f64", 56], ["lo", "f64", 64], ["hi", "f64", 72], ["quads", "u32", 80], ["used", "u32", 84], ["bins", "u32", 88]];
 const NOISE_REPORT_SIZE = 96;
+const BACKGROUND_STATS = [["taken", "u32", 0], ["bins", "u32", 4], ["cells", "u64", 8], ["lo", "f64", 16], ["hi", "f64", 24], ["errorRatio", "f64", 32]];
+const BACKGROUND_STATS_SIZE = 40;
+const SMOOTHING = [["kNear", "f64", 0], ["kFar", "f64", 8], ["sigmaNear", "f64", 16], ["sigmaFar", "f64", 24], ["side", "u32", 32], ["levels", "u32", 36]];
+const SMOOTHING_SIZE = 56;
 const SIM_SUMMARY = [["nK", "u32", 0], ["nSites", "u32", 4], ["nG", "u32", 8], ["nBins", "u32", 12], ["nBinsRun", "u32", 16], ["maxBeams", "u32", 20],
   ["failed", "u32", 24], ["stopped", "bool", 28], ["halfw", "u32", 32], ["rank", "u32", 36], ["maxWeak", "u32", 40], ["overflow", "u32", 44], ["lastChange", "f64", 48]];
 const SIM_SUMMARY_SIZE = 56;
@@ -825,6 +829,17 @@ export class Zebsdsolve {
 
   /** Angular width of one stored detector pixel as the master filters take it, degrees. */
   get pixelAngle() { return this.x.ze_pixel_angle(this.e); }
+  /** How the first phase's master is smoothed against aliasing: { kNear, kFar, sigmaNear,
+   *  sigmaFar, side, levels } (a detector pixel's footprint in master pixels across, nearest the
+   *  pattern centre and farthest from it, the sigma read there, the smoothings kept); null
+   *  without a scan and a phase. */
+  get smoothing() {
+    return this._frame((f) => {
+      const p = f.alloc(SMOOTHING_SIZE);
+      if (this.x.ze_smoothing(this.e, p) !== 0) return null;
+      return this._read(SMOOTHING, p);
+    });
+  }
 
   /** Mean and standard deviation of the stored patterns of the given cells: { mean, std }. */
   patternStats(cells) {
@@ -1079,11 +1094,44 @@ export class Zebsdsolve {
     return this._serial(() => this._frame(async (f) => {
       const p = f.alloc(NOISE_REPORT_SIZE);
       this._check(await this.x.ze_fit_noise(this.e, p), "fit_noise");
+      return this.noise;
+    }));
+  }
+
+  /** The noise as last fitted, as fitNoise returns it, with `phases`: each phase measured on its
+   *  own cells once the scan is indexed with more than one ({ phase, ...the same }); null before a
+   *  fit. */
+  get noise() {
+    return this._frame((f) => {
+      const p = f.alloc(NOISE_REPORT_SIZE);
+      if (this.x.ze_noise_report(this.e, p) !== 0) return null;
       const r = this._read(NOISE_REPORT, p);
       const n = this.x.ze_noise_curve(this.e, 0, 0);
       const cp = f.alloc(n * 4);
       this.x.ze_noise_curve(this.e, cp, n);
       r.curve = new Float32Array(this.mem, cp, n).slice();
+      r.phases = [];
+      const m = this.x.ze_noise_phase_count(this.e);
+      for (let i = 0; i < m; i++) {
+        const phase = this.x.ze_noise_phase(this.e, i, p, cp, n);
+        r.phases.push({ phase, ...this._read(NOISE_REPORT, p), curve: new Float32Array(this.mem, cp, n).slice() });
+      }
+      return r;
+    });
+  }
+
+  /** The static background as averaged: { taken, cells, lo, hi, errorRatio, curve } (curve: per bin
+   *  of its levels, the mean level, the patterns' variance about the average, the pixels); null
+   *  when the static background is not the patterns' average. Averages them first when needed. */
+  backgroundStats() {
+    return this._serial(() => this._frame(async (f) => {
+      const p = f.alloc(BACKGROUND_STATS_SIZE);
+      const cp = f.alloc(96 * 4);
+      const rc = await this.x.ze_background_stats(this.e, p, cp, 96);
+      if (rc === 1) return null;
+      this._check(rc, "background_stats");
+      const r = this._read(BACKGROUND_STATS, p);
+      r.curve = new Float32Array(this.mem, cp, 3 * r.bins).slice();
       return r;
     }));
   }

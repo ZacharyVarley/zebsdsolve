@@ -527,10 +527,19 @@ try {
     box.checked = false;
     box.dispatchEvent(new Event("change", { bubbles: true }));
     await new Promise((r) => setTimeout(r, 300));
-    return { a: s.noise_a, b: s.noise_b, kv, offered, on, finite: pat.every(Number.isFinite), off: !window.ze.settings.anscombe };`);
+    // the dock draws it, with the static background's numbers; the master's smoothing says
+    // what it is
+    document.querySelector('[data-dock="noise"]').click();
+    const chart = document.getElementById("noise-hint").textContent;
+    const smooth = [...document.querySelectorAll("#angle-readout dt")].map((d) => d.textContent).join(" ");
+    const n = window.ze.noise;
+    return { a: n.a, b: n.b, set: s.noise_a, kv, offered, on, finite: pat.every(Number.isFinite), off: !window.ze.settings.anscombe, chart, smooth };`);
   check("the noise is measured from the scan and the patterns read through the Anscombe transform",
-    Math.abs(noise.a - 1) < 0.1 && Math.abs(noise.b) < 1 && /var/.test(noise.kv) && /row σ/.test(noise.kv) && noise.offered && noise.on && noise.finite && noise.off,
-    `variance ${noise.a} × mean + ${noise.b} (counted electrons: 1 and 0); ${noise.kv}`);
+    Math.abs(noise.a - 1) < 0.1 && Math.abs(noise.b) < 1 && noise.set === 0 && /var/.test(noise.kv) && /row σ/.test(noise.kv) && /static/.test(noise.kv) && noise.offered && noise.on && noise.finite && noise.off,
+    `variance ${noise.a} × mean + ${noise.b} (counted electrons: 1 and 0), the setting left at ${noise.set}; ${noise.kv}`);
+  check("the noise is drawn, and the master's smoothing says what it is",
+    /noise .*μ/.test(noise.chart) && /static background/.test(noise.chart) && /footprint/.test(noise.smooth) && /levels/.test(noise.smooth),
+    `${noise.chart}; ${noise.smooth}`);
   // back to the example for what follows
   await evaluate(`${job("btn-example")} return 1;`);
   await evaluate(`${job("btn-index")} return 1;`);

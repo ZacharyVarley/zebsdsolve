@@ -355,6 +355,20 @@ class Solver:
         the `pixel_angle_deg` setting, or the pixel at the pattern centre when that is 0."""
         return float(self._lib.ze_pixel_angle(self._e))
 
+    def smoothing(self):
+        """How the first phase's master is smoothed against aliasing, for the patterns as
+        refinement compares them (settings `master_antialias`, `master_smooth`): a dict of
+        k_near, k_far, the master pixels across a detector pixel's footprint nearest the
+        pattern centre and farthest from it; sigma_near, sigma_far, the Gaussian's sigma each
+        reads there (master pixels: the k × k box's spread less a master pixel's own, with the
+        extra smoothing); levels, how many smoothings a factor √2 apart the master is kept at
+        (each pixel reads the nearest); side, the master's. None without a scan or a phase."""
+        r = _n.Smoothing()
+        if self._check(self._lib.ze_smoothing(self._e, ctypes.byref(r)), "smoothing") == 1:
+            return None
+        return {"k_near": r.k_near, "k_far": r.k_far, "sigma_near": r.sigma_near, "sigma_far": r.sigma_far,
+                "levels": r.levels, "side": r.side, "steps": (r.lo, r.hi, r.stride)}
+
     def pattern_stats(self, cells=None):
         """(mean, standard deviation) of the stored patterns of the given map cells (all of them
         by default, shaped (rows, cols)): maps of either show the microstructure before indexing."""
@@ -441,27 +455,61 @@ class Solver:
             "n_patterns": r.n_patterns, "n_candidates": r.n_candidates, "levels": r.levels, "at_border": bool(r.at_border),
         }
 
-    def fit_noise(self):
-        """Measure the detector's noise from the scan: quads of patterns, three side by side along a
-        map row and the middle's neighbour in the next row (settings `noise_quads`, on a lattice
-        over the map), the more alike half, inside the mask. The settings `noise_a` and `noise_b` take the line variance = a × mean + b (stored
-        levels), which the generalized Anscombe transform (`anscombe`) works with. Returns a dict:
-        a, b; row_sd and col_sd, the offset each row (column) of a pattern shares beyond what its
-        pixels' noise gives; row_excess, col_excess, how many times more the rows' (columns')
-        means vary than independent pixels would make them; corr_x, corr_y, the noise's
-        correlation with the next pixel along a row (column); range, the means the line was
-        fitted over; quads, used; curve (bins, 3): mean, variance, pixels per bin. The pattern
-        view "noise" shows each detector pixel's noise against the line."""
-        r = _n.NoiseReport()
-        self._check(self._lib.ze_fit_noise(self._e, ctypes.byref(r)), "fit_noise")
-        n = self._lib.ze_noise_curve(self._e, None, 0)
-        curve = np.empty(n, np.float32)
-        self._lib.ze_noise_curve(self._e, _ptr(curve, _n.f32p), n)
+    @staticmethod
+    def _noise_dict(r, curve):
         return {
             "a": r.a, "b": r.b, "row_sd": r.row_sd, "col_sd": r.col_sd, "row_excess": r.row_excess, "col_excess": r.col_excess,
             "corr_x": r.corr_x, "corr_y": r.corr_y, "range": (r.lo, r.hi), "quads": r.quads, "used": r.used,
             "curve": curve.reshape(-1, 3),
         }
+
+    def fit_noise(self):
+        """Measure the detector's noise from the scan: quads of patterns, three side by side along a
+        map row and the middle's neighbour in the next row (settings `noise_quads`, on a lattice
+        over the map), the more alike half, every stored pixel; and, once the scan is indexed
+        with more than one phase, each phase's from quads of four cells indexed as it. The line
+        variance = a × mean + b (stored levels) is what the generalized Anscombe transform
+        (`anscombe`) works with while the settings `noise_a` and `noise_b` are 0 (the transform
+        fits it on first need). Returns `noise()`."""
+        r = _n.NoiseReport()
+        self._check(self._lib.ze_fit_noise(self._e, ctypes.byref(r)), "fit_noise")
+        return self.noise()
+
+    def noise(self):
+        """The detector's noise as last fitted (None before a fit): a dict of a, b; row_sd and
+        col_sd, the offset each row (column) of a pattern shares beyond what its pixels' noise
+        gives; row_excess, col_excess, how many times more the rows' (columns') means vary than
+        independent pixels would make them; corr_x, corr_y, the noise's correlation with the next
+        pixel along a row (column); range, the means the line was fitted over; quads, used;
+        curve (bins, 3): mean, variance, pixels per bin; phases, a list of the same for each
+        phase measured on its own cells (with its index, "phase"). The pattern view "noise"
+        shows each detector pixel's noise against the scan's line."""
+        r = _n.NoiseReport()
+        if self._check(self._lib.ze_noise_report(self._e, ctypes.byref(r)), "noise") == 1:
+            return None
+        n = self._lib.ze_noise_curve(self._e, None, 0)
+        curve = np.empty(n, np.float32)
+        self._lib.ze_noise_curve(self._e, _ptr(curve, _n.f32p), n)
+        out = self._noise_dict(r, curve)
+        out["phases"] = []
+        for i in range(self._lib.ze_noise_phase_count(self._e)):
+            rp = _n.NoiseReport()
+            c = np.empty(n, np.float32)
+            p = self._lib.ze_noise_phase(self._e, i, ctypes.byref(rp), _ptr(c, _n.f32p), n)
+            out["phases"].append({"phase": int(p), **self._noise_dict(rp, c)})
+        return out
+
+    def background_stats(self):
+        """The static background as averaged (static_background "average"; None otherwise): a
+        dict of taken, the patterns averaged (of cells, the map's); error_ratio, the average's own
+        noise against one pattern's (from the noise model; 0 without one); range, its levels;
+        curve (bins, 3): per bin of its levels, the mean level, the patterns' variance about the
+        average there (signal and noise), and the pixels."""
+        r = _n.BackgroundStats()
+        curve = np.empty(96, np.float32)
+        if self._check(self._lib.ze_background_stats(self._e, ctypes.byref(r), _ptr(curve, _n.f32p), curve.size), "background_stats") == 1:
+            return None
+        return {"taken": r.taken, "cells": r.cells, "error_ratio": r.error_ratio, "range": (r.lo, r.hi), "curve": curve[:3 * r.bins].reshape(-1, 3)}
 
     def pc_scores(self):
         """The last search level's votes: (scores[nz, ny, nx], pcx values, pcy values, pcz values)."""

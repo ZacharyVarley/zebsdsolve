@@ -138,8 +138,8 @@ pub const Settings = struct {
     /// levels the scan stores. Shot noise makes the first term (noise_a is the levels an
     /// electron's worth of signal makes, times the screen's and camera's own excess); read
     /// noise, quantization and a camera's offset the second (an offset d below the signal
-    /// makes it −noise_a × d). Measured from the scan by Engine.fitNoise, or set by hand; 0
-    /// and 0: not known.
+    /// makes it −noise_a × d). Set by hand, or 0: the scan's own, measured from it
+    /// (Engine.fitNoise; on first need when the transform is on).
     noise_a: f64 = 0,
     noise_b: f64 = 0,
     /// The generalized Anscombe transform (Murtagh, Starck and Bijaoui 1995): every pattern, as
@@ -148,7 +148,7 @@ pub const Settings = struct {
     /// its mean. The averaging, the backgrounds, the filters and the correlation then work on
     /// it: the correlation weighs every pixel by what it tells, where on the patterns as stored
     /// a bright pixel's larger noise counts for as much as a dark pixel's signal. Nothing
-    /// without noise_a above 0.
+    /// before the noise is known.
     anscombe: bool = false,
     /// Quads of patterns the noise is measured on (fitNoise): three side by side along a map
     /// row and the middle's neighbour in the next row, their middles on a lattice over the
@@ -181,8 +181,8 @@ pub const Settings = struct {
     /// (`average`), or the one the file stores (`file`).
     static_background: Static = .average,
     /// How many patterns the average is taken over, on a lattice over the map (all of them
-    /// when the map has fewer).
-    static_patterns: u32 = 1024,
+    /// when the map has fewer). 0: every pattern, up to 65 536 (Engine.static_auto).
+    static_patterns: u32 = 0,
     /// A Gaussian-blurred copy of each pattern as its own background; the blur's sigma is
     /// dynamic_sigma × the pattern's width.
     dynamic_background: Background = .subtract,
@@ -210,11 +210,17 @@ pub const Settings = struct {
     /// Angular width of one stored detector pixel, degrees. 0: from the geometry, the pixel at
     /// the pattern centre: 1 / (pcz · pattern height) radians.
     pixel_angle_deg: f64 = 0,
-    /// Gaussian smoothing of the master before anything is projected from it, as a sigma in
-    /// pixels of the pattern being compared. A detector pixel averages the sphere over its own
-    /// footprint; sampling a sharper master at pixel centres would alias; 0.3 is about the
-    /// spread of a square pixel (1 / sqrt(12)). 0: none.
-    master_smooth: f64 = 0.3,
+    /// A detector pixel averages the master over its footprint, k × k master pixels (k from
+    /// the pixel's solid angle: largest at the pattern centre, smaller towards the edges by
+    /// cos^1.5 of the angle off the detector's normal). Each pixel reads the master smoothed by
+    /// the Gaussian that makes a sample the average over that footprint, sigma² = (k² − 1) / 12
+    /// master pixels (a k × k box's variance less a master pixel's own; none where a pixel is
+    /// no larger than a master pixel): the nearest of smoothings a factor √2 apart, as many as
+    /// the pattern's pixels span. Off: the master as sampled at pixel centres.
+    master_antialias: bool = true,
+    /// More smoothing on top, as a sigma in pixels of the pattern being compared (the same on
+    /// the detector everywhere: a screen's or a lens's spread). 0: none.
+    master_smooth: f64 = 0,
 
     // ── spherical indexing ──
     /// Harmonic bandwidth L of the correlation when indexing: how fine a detail of the pattern
@@ -496,7 +502,6 @@ pub const Settings = struct {
         if (self.sweeps < 1 or self.sweeps > 6) return error.BadSetting;
         if (self.pca_components < 4 or self.pca_components > 1024 or self.pca_epochs < 1 or self.pca_epochs > 16) return error.BadSetting;
         if (self.sweep_bandwidth < 8 or self.sweep_bandwidth > 256 or self.sweep_dict_grid < 2 or self.sweep_dict_grid > 200) return error.BadSetting;
-        if (self.static_patterns < 1) return error.BadSetting;
         if (self.nlpar_radius < 1 or self.nlpar_iterations < 1 or self.nlpar_radius * self.nlpar_iterations > 8 or !(self.nlpar_lambda > 0)) return error.BadSetting;
         if (@abs(self.scan_x_sign) != 1 or @abs(self.scan_y_sign) != 1) return error.BadSetting;
         if (!(self.mask_radius > 0) or !(self.dynamic_sigma > 0) or !(self.bp_fine >= 0) or !(self.bp_coarse > self.bp_fine)) return error.BadSetting;

@@ -44,14 +44,61 @@ const P = extern struct {
     mask: [4]f32 = @splat(0),
     num: [4]f32 = @splat(0),
     t0: [4]f32 = @splat(0),
+    lod: [4]f32 = @splat(0),
+    lods: [4]f32 = @splat(0),
+    lodx: [4]f32 = @splat(0),
 };
 
-/// A phase's master on the device: [north | south] sheets of side × side.
+/// A phase's master on the device: [north | south] sheets of side × side, at one or more
+/// smoothings stacked one after the other (2 · side² texels each, the least smoothed first).
 pub const MasterGpu = struct {
     buf: Buf = .{},
     side: u32 = 0,
     /// its gradient on the sphere, a vec4 per sheet pixel
     grad: Buf = .{},
+    /// the smoothings stacked: steps lo, lo + stride, …, hi of the ladder sigma = 0.25 · √2^j
+    /// master pixels (j = −1: none). Each detector pixel reads the one nearest what its own
+    /// footprint averages (detector.wgsl level_of); one smoothing: lo = hi.
+    lo: i32 = -1,
+    hi: i32 = -1,
+    stride: i32 = 1,
+    /// whether a pixel's footprint counts, and the extra smoothing (sigma in detector pixels)
+    antialias: bool = false,
+    extra: f32 = 0,
+    /// the pattern centre the smoothings are chosen for: row, column and the source's distance
+    /// from the detector, in the patterns' pixels (the geometry's when the engine last
+    /// prepared the masters; a fit that moves the source leaves it)
+    centre: [3]f32 = .{ 0, 0, 1 },
+    /// a detector pixel's solid angle against the geometry's (settings.pixel_angle_deg)
+    scale: f32 = 1,
+
+    pub fn sigmaOf(j: i32) f64 {
+        return if (j < 0) 0 else 0.25 * std.math.pow(f64, 2, 0.5 * @as(f64, @floatFromInt(j)));
+    }
+
+    pub fn levels(self: MasterGpu) u32 {
+        return @intCast(@divTrunc(self.hi - self.lo, @max(self.stride, 1)) + 1);
+    }
+
+    /// k² of a detector pixel at u (its ray, unnormalized, in pixels; `normal`: the
+    /// detector's): its solid angle in master pixels of a master of `side`, whose sheets
+    /// spread 2π steradians over side² pixels. level_of's arithmetic, as the rest below.
+    pub fn footprint(side: u32, normal: [3]f32, u: [3]f64, scale: f64) f64 {
+        const d = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+        const sq = @as(f64, @floatFromInt(side)) * @as(f64, @floatFromInt(side)) / (2 * std.math.pi) * scale;
+        return @abs(normal[0] * u[0] + normal[1] * u[1] + normal[2] * u[2]) * sq / (d * @sqrt(d));
+    }
+
+    /// The smoothing's sigma² (master pixels) for a pixel of footprint k².
+    pub fn sigma2Of(k2: f64, antialias: bool, extra: f64) f64 {
+        return (if (antialias) @max(k2 - 1, 0) / 12 else 0) + extra * extra * k2;
+    }
+
+    /// The step of the ladder nearest a sigma², before it is held to the stacked ones.
+    pub fn stepOf(s2: f64) i32 {
+        if (!(s2 >= 0.015625)) return -1;
+        return @max(@as(i32, @intFromFloat(@round(std.math.log2(16 * s2)))), 0);
+    }
 };
 
 pub const RefineOptions = struct {
@@ -103,6 +150,8 @@ pub const Detector = struct {
 
     fn params(self: *const Detector, m: MasterGpu, fr: Frame, n_items: u32) P {
         const hw = fr.pat_h * fr.pat_w;
+        // a detector pixel's solid angle in master pixels per unit of L / d³
+        const sq: f32 = @floatCast(@as(f64, @floatFromInt(m.side)) * @as(f64, @floatFromInt(m.side)) / (2 * std.math.pi) * m.scale);
         return .{
             .n_items = n_items,
             .pat_h = fr.pat_h,
@@ -115,6 +164,9 @@ pub const Detector = struct {
             .mask = .{ fr.mask[0], fr.mask[1], fr.mask[2], 0 },
             // differences on the sphere a master pixel apart
             .num = .{ @floatCast(@sqrt(2.0 * std.math.pi) / @as(f64, @floatFromInt(@max(m.side, 2)))), 0, 0, 0 },
+            .lod = .{ m.centre[0], m.centre[1], m.centre[2], sq },
+            .lods = .{ @floatFromInt(m.lo), @floatFromInt(m.hi), @floatFromInt(m.stride), if (m.antialias) 1 else 0 },
+            .lodx = .{ m.extra * m.extra, 0, 0, 0 },
         };
     }
 

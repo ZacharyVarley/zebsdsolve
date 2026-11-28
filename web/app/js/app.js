@@ -65,6 +65,7 @@ const st = {
   frameFound: null,    // the frame the scan file's own orientations were found in (identifyFrame)
   truth: null,         // a toy scan's own answer: { quaternions, phase } per cell
   noise: null,         // the last noise fit (the engine forgets it with the scan)
+  bgStats: null,       // the static background as averaged: how many patterns, its variance curve
   tuned: "",
   busy: 0,
   stop: false,
@@ -269,6 +270,8 @@ function afterSettings(keys) {
     showMaster();
   }
   if (groups.has("roi") || keys.includes("fit_grid")) { st.fit = null; drawMapOverlay(); showRoi(); }
+  // the noise measured again on other quads; the static background's numbers follow it and the model
+  if (st.scan && (keys.includes("noise_quads") || keys.some((k) => ["static_background", "static_patterns", "noise_a", "noise_b"].includes(k)))) quietNoise(keys.includes("noise_quads"));
   if (keys.some((k) => ["sim_voltage_kv", "sim_tilt_deg", "sim_bin_kev"].includes(k))) showEnergy();
   if (keys.includes("accept_z") || keys.includes("accept_nmi")) drawZ();
   if (keys.some((k) => k.startsWith("ipf_"))) { st.keys.clear(); $("ipf-key").value = st.settings.ipf_colors; drawMap(); }
@@ -425,12 +428,20 @@ function showResolution() {
   showKv($("res-readout"), rows);
 }
 
-/** The angular width the master filters take a detector pixel to have. */
+/** The angular width the master filters take a detector pixel to have, and how the master is
+ *  smoothed against aliasing for it. */
 function showAngle() {
   if (!st.ze) return;
   const a = st.ze.pixelAngle;
-  showKv($("angle-readout"), a > 0 && st.scan ? [["pixel", `${a.toFixed(3)}°`], ["height", `${(a * st.scan.patH).toFixed(0)}°`]] : []);
-  $("angle-readout").title = st.settings.pixel_angle_deg > 0 ? "A stored pixel's angle, as set, and the pattern's height" : "A stored pixel's angle, from the pattern centre, and the pattern's height";
+  const rows = a > 0 && st.scan ? [["pixel", `${a.toFixed(3)}°`], ["height", `${(a * st.scan.patH).toFixed(0)}°`]] : [];
+  const m = st.scan ? st.ze.smoothing : null;
+  if (m) {
+    const two = (x, y) => (Math.abs(x - y) < 0.005 ? x.toFixed(2) : `${x.toFixed(2)} → ${y.toFixed(2)}`);
+    rows.push(["footprint", `${two(m.kNear, m.kFar)} px`, "wide"], ["σ", `${two(m.sigmaNear, m.sigmaFar)} px`, "wide"], ["levels", String(m.levels)]);
+  }
+  showKv($("angle-readout"), rows);
+  $("angle-readout").title = (st.settings.pixel_angle_deg > 0 ? "A stored pixel's angle, as set, and the pattern's height" : "A stored pixel's angle, from the pattern centre, and the pattern's height")
+    + (m ? `; a detector pixel's footprint in master pixels across (${m.side} × ${m.side} sheets), nearest the pattern centre → farthest from it; the master's smoothing there, sigma in master pixels; the smoothings kept, a factor √2 apart (each pixel reads the nearest)` : "");
 }
 
 /** What each sweep will search with. */
@@ -502,6 +513,7 @@ function afterOpen(roi = null) {
   st.scan = s;
   st.truth = null;
   st.noise = null;
+  st.bgStats = null;
   showNoise();
   st.results = null;
   st.frameFound = null;
@@ -573,6 +585,7 @@ function afterOpen(roi = null) {
   drawMapOverlay();
   loadStoredOverview();
   updateEnabled();
+  quietNoise(true);
 }
 
 function invalidateOverview() {
@@ -711,6 +724,7 @@ function phasesChanged() {
   showPhases();
   if (st.mapKind !== "overview") setMapKind("overview"); else drawMap();
   showMaster();
+  showAngle();
 }
 
 async function addPhases(files) {
@@ -1533,18 +1547,14 @@ async function showCell() {
     const stage = st.stage;
     const exp = await st.ze.pattern(cell, stage, full);
     if (run !== st.showRun) return;
-    // the mask the engine scores under (settings mask, mask_radius)
-    const mask = new Uint8Array(h * w).fill(1);
-    if (s.mask) {
-      const rad = s.mask_radius * 0.5 * Math.min(h, w);
-      for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) mask[r * w + c] = (r - (h - 1) / 2) ** 2 + (c - (w - 1) / 2) ** 2 <= rad * rad ? 1 : 0;
-    }
+    // the mask the engine scores under
+    const mask = scoreMask(h, w);
     drawGray($("pat-exp"), exp, w, h, stage === "filtered" ? { mask } : {});
     drawPc();
     showNlpar(exp.nlpar);
     const win = `${2 * s.nlpar_radius + 1} × ${2 * s.nlpar_radius + 1}${s.nlpar_iterations > 1 ? `, ${s.nlpar_iterations} passes` : ""}`;
     // (what the stage's name does not say: the averaging's window)
-    $("pat-exp-cap").textContent = stage === "averaged" ? win : stage === "filtered" && s.nlpar ? `averaged ${win}` : stage === "background" ? (s.static_background === "file" ? "the file's" : `the average of ${s.static_patterns}`) : stage === "noise" ? "variance / line" : "";
+    $("pat-exp-cap").textContent = stage === "averaged" ? win : stage === "filtered" && s.nlpar ? `averaged ${win}` : stage === "background" ? (s.static_background === "file" ? "the file's" : `the average of ${st.bgStats ? st.bgStats.taken.toLocaleString() : s.static_patterns || "all"}`) : stage === "noise" ? "variance / line" : "";
     const facts = [];
     $("pat-cell").textContent = `row ${Math.floor(cell / cols)}, col ${cell % cols}`;
     $("pat-cell").title = `map cell ${cell}; shown at ${h} × ${w}`;
@@ -1812,6 +1822,8 @@ async function runIndex() {
       try { st.chance = await st.ze.chance(0); }
       catch (error) { st.chance = null; if (st.gpuLost) throw error; }
       await identifyFrame();
+      // each phase's own noise, once there are phases to tell apart
+      if (st.ze.phases.length > 1) await quietNoise(true);
       showSweeps();
       done("index");
       drawMap();
@@ -1914,13 +1926,14 @@ function drawZ() {
 
 function selectDock(kind) {
   for (const b of $("dock-kind").children) b.setAttribute("aria-pressed", String(b.dataset.dock === kind));
-  for (const k of ["votes", "plane", "master", "z"]) $(`dock-${k}`).hidden = k !== kind;
+  for (const k of ["votes", "plane", "master", "z", "noise"]) $(`dock-${k}`).hidden = k !== kind;
   $("dock-meta").textContent = "";
   $("votes-meta").hidden = kind !== "votes";
   if (kind === "master") showMaster();
   if (kind === "votes") { sizeCompare(); votes.draw(); showPcCompare(); }
   if (kind === "plane") planeView.draw();
   if (kind === "z") drawZ();
+  if (kind === "noise") drawNoise();
 }
 
 /** How the master view draws the sphere: a globe, the Lambert squares, the stereographic discs,
@@ -2076,22 +2089,158 @@ async function takeFiles(files) {
   }
 }
 
-/** The detector's noise, measured from the scan: a and b take the line. */
+/** The detector's noise, measured from the scan again (the button). */
 async function fitNoise() {
-  await busy("measuring the noise…", async () => {
-    st.noise = await st.ze.fitNoise();
-    afterSettings(["noise_a", "noise_b"]);
-    showNoise();
-  });
+  await busy("measuring the noise…", () => refreshNoise(true));
 }
 
-/** The last noise fit, as name and value rows. */
+/** The noise measured without asking (as a scan opens, once it is indexed, when the settings it
+ *  follows change): quietly, beside whatever else runs (the engine takes calls in turn), and a
+ *  scan it cannot be measured on (a map too narrow) says so in the log. */
+async function quietNoise(fit) {
+  try { await refreshNoise(fit); }
+  catch (e) { if (!st.gpuLost) log(`noise: ${e.message || e}`); }
+}
+
+/** The noise and the static background from the engine: measured anew (`fit`: the scan's line,
+ *  and each phase's when it is indexed with more than one), or as it has them; then shown. */
+async function refreshNoise(fit) {
+  const scan = st.scan;
+  if (!scan) return;
+  const noise = fit ? await st.ze.fitNoise() : st.ze.noise;
+  let bg = null;
+  try { bg = await st.ze.backgroundStats(); }
+  catch (e) { if (st.gpuLost) throw e; log(`static background: ${e.message || e}`, true); }
+  // (another scan opened meanwhile: these numbers are not its)
+  if (scan !== st.scan) return;
+  st.noise = noise;
+  st.bgStats = bg;
+  showNoise();
+  drawNoise();
+  showStage();
+}
+
+const noiseFmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toPrecision(3));
+const noiseLine = (a, b) => `${noiseFmt(a)} μ ${b < 0 ? "−" : "+"} ${noiseFmt(Math.abs(b))}`;
+
+/** The noise as name and value rows: as set (when it is), the scan's as measured, each phase's,
+ *  and what the static background averages. */
 function showNoise() {
-  const r = st.noise;
-  if (!r) { showKv($("noise-readout"), []); return; }
-  const g = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toPrecision(3));
-  showKv($("noise-readout"), [["var", `${g(r.a)} μ ${r.b < 0 ? "−" : "+"} ${g(Math.abs(r.b))}`, "wide"], ["μ", `${g(r.lo)} – ${g(r.hi)}`],
-    ["quads", `${r.used} / ${r.quads}`], ["row σ", g(r.rowSd)], ["col σ", g(r.colSd)], ["corr x", r.corrX.toFixed(3)], ["corr y", r.corrY.toFixed(3)]]);
+  const r = st.noise, s = st.settings, g = noiseFmt;
+  const rows = [];
+  if (s && s.noise_a > 0) rows.push(["set", noiseLine(s.noise_a, s.noise_b), "wide"]);
+  if (r) {
+    rows.push([s && s.noise_a > 0 ? "fit" : "var", noiseLine(r.a, r.b), "wide"], ["μ", `${g(r.lo)} – ${g(r.hi)}`],
+      ["quads", `${r.used} / ${r.quads}`], ["row σ", g(r.rowSd)], ["col σ", g(r.colSd)], ["corr x", r.corrX.toFixed(3)], ["corr y", r.corrY.toFixed(3)]);
+    const phases = st.ze ? st.ze.phases : [];
+    for (const p of r.phases) rows.push([phases[p.phase]?.name || `phase ${p.phase + 1}`, `${noiseLine(p.a, p.b)} · ${p.used} q`, "wide"]);
+  }
+  const b = st.bgStats;
+  if (b) rows.push(["static", `${b.taken.toLocaleString()}${b.taken < b.cells ? ` / ${b.cells.toLocaleString()}` : " (all)"}${b.errorRatio > 0 ? ` · ±${(100 * b.errorRatio).toFixed(1)} %` : ""}`, "wide"]);
+  showKv($("noise-readout"), rows);
+}
+
+/** The noise as a photon transfer curve: each detector pixel's variance against its mean level,
+ *  both logarithmic (the mean linear when it reaches zero). The scan's bins and line; each
+ *  phase's; the patterns' variance about the static background (signal and noise, open marks)
+ *  and the background's own, that over the patterns averaged (dashed). */
+function drawNoise() {
+  const canvas = $("noise-chart");
+  if ($("dock-noise").hidden) return;
+  const well = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.max(50, well.clientWidth), H = Math.max(40, well.clientHeight);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  canvas.style.width = `${W}px`;
+  canvas.style.height = `${H}px`;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const r = st.noise, bg = st.bgStats;
+  if (!r) { $("noise-hint").textContent = st.scan ? "Not measured yet" : "No scan"; return; }
+  const binsOf = (c, least) => {
+    const out = [];
+    for (let k = 0; k + 2 < c.length; k += 3) if (c[k + 2] >= least && c[k + 1] > 0 && Number.isFinite(c[k])) out.push([c[k], c[k + 1]]);
+    return out;
+  };
+  const series = [{ pts: binsOf(r.curve, 64), a: r.a, b: r.b, lo: r.lo, hi: r.hi, color: "#d6b064" }];
+  for (const p of r.phases) series.push({ pts: binsOf(p.curve, 64), a: p.a, b: p.b, lo: p.lo, hi: p.hi, color: PHASE_COLORS[p.phase % PHASE_COLORS.length] });
+  const about = bg ? binsOf(bg.curve, 1) : [];
+  const own = about.map(([m, v]) => [m, v / Math.max(bg.taken, 1)]);
+  const xs = [...series.flatMap((q) => q.pts.map((p) => p[0])), ...about.map((p) => p[0])];
+  const ys = [...series.flatMap((q) => q.pts.map((p) => p[1])), ...about.map((p) => p[1]), ...own.map((p) => p[1])];
+  if (!xs.length) { $("noise-hint").textContent = "Too few pixels measured"; return; }
+  let x0 = Math.min(...xs), x1 = Math.max(...xs);
+  const logX = x0 > 0;
+  const fx = logX ? Math.log10 : (v) => v;
+  if (!(x1 > x0)) x1 = x0 + 1;
+  let y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (!(y1 > y0)) y1 = y0 * 10;
+  const pad = { l: 44, r: 10, t: 10, b: 20 };
+  const lx0 = fx(x0) - 0.03 * (fx(x1) - fx(x0)), lx1 = fx(x1) + 0.03 * (fx(x1) - fx(x0));
+  const ly0 = Math.log10(y0) - 0.1, ly1 = Math.log10(y1) + 0.1;
+  const X = (v) => pad.l + ((fx(v) - lx0) / (lx1 - lx0)) * (W - pad.l - pad.r);
+  const Y = (v) => H - pad.b - ((Math.log10(v) - ly0) / (ly1 - ly0)) * (H - pad.t - pad.b);
+  // ticks: 1, 2, 5 in each decade (or a plain step on a linear mean)
+  const logTicks = (a, b) => {
+    const out = [];
+    for (let d = Math.floor(a); d <= Math.ceil(b); d++) for (const m of [1, 2, 5]) { const v = m * 10 ** d; if (Math.log10(v) >= a && Math.log10(v) <= b) out.push(v); }
+    return out.length > 12 ? out.filter((v) => Math.abs(Math.log10(v) % 1) < 1e-9) : out;
+  };
+  ctx.font = "10px ui-monospace, Consolas, monospace";
+  ctx.fillStyle = "#9d9da4";
+  ctx.strokeStyle = "#2e2e33";
+  ctx.lineWidth = 1;
+  const fmt = (v) => (v >= 1000 || v < 0.01 ? v.toExponential(0).replace("e+", "e") : String(+v.toPrecision(3)));
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  for (const v of logTicks(ly0, ly1)) {
+    const y = Math.round(Y(v)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+    ctx.fillText(fmt(v), pad.l - 4, y);
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  const xt = logX ? logTicks(lx0, lx1) : (() => { const st_ = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find((d) => (x1 - x0) / d <= 8) || 10000; const o = []; for (let v = Math.ceil(x0 / st_) * st_; v <= x1; v += st_) o.push(v); return o; })();
+  for (const v of xt) ctx.fillText(fmt(v), X(v), H - pad.b + 4);
+  // the static background: the patterns about it (open), its own error (dashed)
+  if (about.length) {
+    ctx.strokeStyle = "#7a7a82";
+    for (const [m, v] of about) { ctx.beginPath(); ctx.arc(X(m), Y(v), 2.5, 0, 2 * Math.PI); ctx.stroke(); }
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    own.forEach(([m, v], i) => (i ? ctx.lineTo(X(m), Y(v)) : ctx.moveTo(X(m), Y(v))));
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // the lines and their bins
+  for (const q of series) {
+    ctx.strokeStyle = q.color;
+    ctx.fillStyle = q.color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    let on = false;
+    const lo = Math.max(q.lo, x0 * 0.98), hi = Math.min(q.hi, x1 * 1.02);
+    for (let k = 0; k <= 64; k++) {
+      const m = logX ? lo * (hi / lo) ** (k / 64) : lo + ((hi - lo) * k) / 64;
+      const v = q.a * m + q.b;
+      if (!(v > 0)) { on = false; continue; }
+      if (on) ctx.lineTo(X(m), Y(v)); else ctx.moveTo(X(m), Y(v));
+      on = true;
+    }
+    ctx.stroke();
+    for (const [m, v] of q.pts) { ctx.beginPath(); ctx.arc(X(m), Y(v), 2, 0, 2 * Math.PI); ctx.fill(); }
+  }
+  ctx.lineWidth = 1;
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#9d9da4";
+  ctx.fillText(`variance${logX ? "" : " (mean linear)"}`, pad.l + 4, pad.t);
+  const parts = [`noise ${noiseLine(r.a, r.b)} (stored levels; ${r.used} quads)`];
+  const phases = st.ze ? st.ze.phases : [];
+  for (const p of r.phases) parts.push(`${phases[p.phase]?.name || `phase ${p.phase + 1}`} ${noiseLine(p.a, p.b)}`);
+  if (bg) parts.push(`○ the patterns about the static background (${bg.taken.toLocaleString()} averaged); dashed, its own noise${bg.errorRatio > 0 ? `: ${(100 * bg.errorRatio).toFixed(1)} % of a pattern's` : ""}`);
+  $("noise-hint").textContent = parts.join(" · ");
 }
 
 /** A toy scan from the phases loaded: the engine makes it and hands back its answer. */
@@ -2648,7 +2797,7 @@ function updateWiring() {
   // whatever is laid out by hand follows its pane
   new ResizeObserver(() => { if (st.scan) { layoutMap(); drawMapOverlay(); } }).observe(well);
   new ResizeObserver(() => { if (st.scan) { drawPc(); if (st.cmp.mode === "split") drawCompare(); } }).observe($("pats"));
-  new ResizeObserver(() => { if (!$("dock-votes").hidden) { sizeCompare(); votes.draw(); } if (!$("dock-plane").hidden) planeView.draw(); drawZ(); }).observe(document.querySelector(".dock"));
+  new ResizeObserver(() => { if (!$("dock-votes").hidden) { sizeCompare(); votes.draw(); } if (!$("dock-plane").hidden) planeView.draw(); drawZ(); drawNoise(); }).observe(document.querySelector(".dock"));
   new ResizeObserver(() => showEnergy()).observe($("energy"));
 
   // drop files anywhere

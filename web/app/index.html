@@ -110,9 +110,9 @@
           <h4>Noise</h4>
           <div class="fields pstep" data-group="noise"></div>
           <div class="row">
-            <button type="button" class="act" id="btn-noise" disabled title="Measure the detector's noise from the scan: quads of neighbouring patterns, the middle one's second difference against their mean. a and b take the line variance = a × mean + b; the pattern view's “noise” shows each detector pixel's noise against it">Fit noise</button>
+            <button type="button" class="act" id="btn-noise" disabled title="Measure the detector's noise from the scan again (it is measured when a scan opens, and for each phase once indexed): quads of neighbouring patterns, the middle one's second difference against their mean, the line variance = a × mean + b. The dock's “noise” draws it; the pattern view's “noise” shows each detector pixel's noise against it">Fit noise</button>
           </div>
-          <dl class="kv" id="noise-readout" title="The last noise fit: the line, the means it was fitted over; the offset each row and each column of a pattern shares beyond its pixels' noise; the noise's correlation with the next pixel along a row and a column; the quads used"></dl>
+          <dl class="kv" id="noise-readout" title="The noise: a and b as set (when they are), the scan's line as measured, the means it was fitted over; the offset each row and each column of a pattern shares beyond its pixels' noise; the noise's correlation with the next pixel along a row and a column; the quads used; each phase's line, measured on its own cells; the patterns the static background averages, and its own noise against one pattern's"></dl>
           <h4>NLPAR</h4>
           <div class="fields pstep" data-group="nlpar"></div>
           <dl class="kv" id="nlpar-readout" title="The selected pattern: its noise as stored and the share left after averaging; the share of its average that is the pattern itself; the neighbours that hold over 1 % of it"></dl>
@@ -123,11 +123,9 @@
           <div class="fields pstep" data-group="clahe"></div>
           <div class="fields pstep" data-group="bandpass"></div>
           <div class="fields pstep" data-group="mask"></div>
-          <details class="sub">
-            <summary title="CLAHE and the band pass reach the master patterns too, on the sphere, at the sizes they have there">Master</summary>
-            <div class="fields pstep" data-group="master"></div>
-            <dl class="kv" id="angle-readout"></dl>
-          </details>
+          <h4 title="What the master patterns go through before patterns are compared with them: smoothing against aliasing, and CLAHE and the band pass (on the sphere, at the sizes they have there)">Master</h4>
+          <div class="fields pstep" data-group="master"></div>
+          <dl class="kv" id="angle-readout"></dl>
         </section>
 
         <section class="panel" data-tab="geometry" role="tabpanel" aria-labelledby="tab-geometry" hidden>
@@ -338,6 +336,7 @@
             <button type="button" data-dock="plane" aria-pressed="false" title="The last plane fit: every fit pattern's own source point, and the plane through them">plane</button>
             <button type="button" data-dock="master" aria-pressed="true" title="A master pattern: a phase's, or the last simulated one">master</button>
             <button type="button" data-dock="z" aria-pressed="false" title="How the indexed cells' matches stand above chance, with the acceptance threshold">z</button>
+            <button type="button" data-dock="noise" aria-pressed="false" title="The detector's noise: each pixel's variance against its mean level, as measured from the scan (and each phase's once indexed), with the static background's">noise</button>
           </div>
           <span class="grow"></span>
           <span class="meta" id="dock-meta"></span>
@@ -460,6 +459,10 @@
           <div class="dock-view" id="dock-z" hidden>
             <div class="well"><canvas id="zhist" width="1" height="1"></canvas></div>
             <p class="hint" id="z-hint">Not indexed yet</p>
+          </div>
+          <div class="dock-view" id="dock-noise" hidden>
+            <div class="well"><canvas id="noise-chart" width="1" height="1"></canvas></div>
+            <p class="hint" id="noise-hint">No scan</p>
           </div>
         </div>
       </section>

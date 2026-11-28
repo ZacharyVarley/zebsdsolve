@@ -446,6 +446,16 @@ export fn ze_pixel_angle(e: *Engine) f64 {
     return std.math.radiansToDegrees(e.pixelAngle(.full));
 }
 
+/// How the first phase's master is smoothed against aliasing (Engine.Smoothing); 1 without a
+/// scan or a phase.
+export fn ze_smoothing(e: *Engine, out: *Engine.Smoothing) i32 {
+    out.* = e.smoothing() catch |err| switch (err) {
+        error.NoScan, error.NoPhases => return 1,
+        else => return failed(e, "smoothing", err),
+    };
+    return 0;
+}
+
 /// Mean and standard deviation of the stored patterns of n cells (2 f32 per cell).
 export fn ze_pattern_stats(e: *Engine, cells: [*]const u64, n: usize, out: [*]f32, len: usize) i32 {
     e.patternStats(cells[0..n], out[0..len]) catch |err| return failed(e, "pattern_stats", err);
@@ -490,6 +500,41 @@ export fn ze_noise_curve(e: *Engine, out: ?[*]f32, cap: usize) u32 {
     const c = e.noiseCurve() orelse return 0;
     if (out) |o| if (cap >= c.len) @memcpy(o[0..c.len], c);
     return @intCast(c.len);
+}
+
+/// The scan's noise as last fitted (no new fit): 0, or 1 when there is none yet.
+export fn ze_noise_report(e: *Engine, out: *noise.Report) i32 {
+    if (!e.noise_fitted) return 1;
+    out.* = e.noise_report;
+    return 0;
+}
+
+/// How many phases the last noise fit measured on their own cells (after indexing).
+export fn ze_noise_phase_count(e: *Engine) u32 {
+    return @intCast(e.noise_phases.items.len);
+}
+
+/// The i-th phase's noise: its report and, when `cap` holds it, its curve ((mean, variance,
+/// pixels) per bin); returns the phase's index, or -1.
+export fn ze_noise_phase(e: *Engine, i: u32, out: *noise.Report, curve: ?[*]f32, cap: usize) i32 {
+    if (i >= e.noise_phases.items.len) return -1;
+    const p = &e.noise_phases.items[i];
+    out.* = p.rep;
+    if (curve) |c| if (cap >= p.curve.len) @memcpy(c[0..p.curve.len], &p.curve);
+    return @intCast(p.phase);
+}
+
+/// The static background as averaged (Engine.BackgroundStats), with its curve ((mean level,
+/// the patterns' variance about the average, pixels) per bin) when `cap` holds it: 0, or 1
+/// when the static background is not the patterns' average.
+export fn ze_background_stats(e: *Engine, out: *Engine.BackgroundStats, curve: ?[*]f32, cap: usize) i32 {
+    var c: [noise.BINS * 3]f32 = undefined;
+    out.* = e.backgroundStats(&c) catch |err| switch (err) {
+        error.NoAverage, error.NoScan => return 1,
+        else => return failed(e, "background_stats", err),
+    };
+    if (curve) |o| if (cap >= c.len) @memcpy(o[0..c.len], &c);
+    return 0;
 }
 
 /// Fit the pattern centre by the search of settings pc_*; the geometry takes the result.

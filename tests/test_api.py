@@ -608,9 +608,12 @@ def main():
     s.synthesize(toy_counts=10, toy_gain=2, toy_bias=0, toy_read_noise=3, toy_row_noise=1, toy_bits=0, toy_spot=0)
     nz = s.fit_noise()
     noise_ok = abs(nz["a"] - 2) < 0.1 and abs(nz["b"] - 10) < 1 and abs(nz["row_sd"] - 1) < 0.15 and nz["col_sd"] < 0.2 and abs(nz["corr_x"]) < 0.03
+    # (the settings stay 0: the scan's own line is used, which the transform measures itself)
     set_ab = (s.settings["noise_a"], s.settings["noise_b"])
     s.configure(anscombe=True, nlpar=True)
     ra = s.index()
+    # indexed, each phase is measured on its own cells: one camera made both
+    by_phase = s.fit_noise()["phases"]
     oka = ra["phase"].ravel() == toy["phase"].ravel()
     da = np.full(oka.size, np.nan)
     for k in (0, 1):
@@ -620,10 +623,13 @@ def main():
     noise_map = s.pattern(0, processed="noise")
     s.configure(anscombe=False, nlpar=False, toy_gain=1, toy_read_noise=0, toy_row_noise=0)
     check("the detector's noise is measured from the scan, and the patterns indexed through the Anscombe transform",
-          noise_ok and set_ab == (round(nz["a"], 4 - int(np.floor(np.log10(nz["a"]))) - 1), set_ab[1]) and oka.mean() > 0.97 and np.nanmedian(da) < 0.3
+          noise_ok and set_ab == (0, 0) and oka.mean() > 0.97 and np.nanmedian(da) < 0.3
           and abs(level - 1) < 0.02 and 0.8 < np.median(noise_map[noise_map > 0]) < 1.2,
           f"variance {nz['a']:.3f} × mean + {nz['b']:.2f} (made with 2 and 9, rows' offsets 1: {nz['row_sd']:.2f}); through the transform: phase right for "
           f"{100 * oka.mean():.1f} %, median {np.nanmedian(da):.3f}°; the averaged view's level {level:.4f} × the stored one's")
+    check("once indexed, each phase's noise is measured on its own cells",
+          sorted(p["phase"] for p in by_phase) == [0, 1] and all(abs(p["a"] - 2) < 0.2 and abs(p["b"] - 10) < 2 for p in by_phase),
+          "; ".join(f"phase {p['phase']}: {p['a']:.3f} × mean + {p['b']:.2f} from {p['used']} quads" for p in by_phase))
     s.synthesize(toy_counts=20, toy_spot=0)
     check("a toy camera records with its gain, bias, read and row noise and bit depth; a spot mixes the grains at their boundaries",
           cam_kind == ("uint16", True) and 0.85 < cam_var < 1.15 and 0.7 < row_var < 1.3 and np.array_equal(spot["quaternions"], toy["quaternions"]) and 0.05 < mixed < 0.6,
@@ -696,7 +702,8 @@ def main():
         on_steps = f.geometry["plane_kind"] == "none"
     finally:
         f.close()
-    check("one centre keeps the scan's steps and takes its fit patterns' pattern centre", a["model"] == "centre" and on_steps and e_auto < 0.002 and e_vote > 3 * e_auto,
+    # (the vote's own error on this map is 0.002 to 0.014 from one noise draw to another)
+    check("one centre keeps the scan's steps and takes its fit patterns' pattern centre", a["model"] == "centre" and on_steps and e_auto < 0.002 and e_vote > e_auto,
           f"{a['model']}: within {e_auto:.5f}, the vote {e_vote:.5f}")
     check("the masters' symmetries shape the search", ni["n_fold"] == 4 and ni["inversion"] and gan["n_fold"] in (2, 6) and not gan["inversion"], f"nickel: order {ni['n_fold']} about z, inversion; GaN: order {gan['n_fold']} at least, none")
     s.close()
@@ -715,8 +722,17 @@ def main():
     # the filters against their definitions, one at a time on stored pixels
     cells = s.lattice(1024)
     avg = np.mean([s.pattern(int(c), processed=False) for c in cells], axis=0)
-    s.configure(static_background="average", dynamic_background="none", mask=False)
-    check("the static background is the average pattern", len(cells) > 900 and np.abs(s.pattern(7) - unit(s.pattern(7, processed=False) - avg)).max() < 1e-4, f"over {len(cells)} patterns of a lattice")
+    s.configure(static_background="average", dynamic_background="none", mask=False, static_patterns=1024)
+    lattice_ok = len(cells) > 900 and np.abs(s.pattern(7) - unit(s.pattern(7, processed=False) - avg)).max() < 1e-4
+    # by default, every pattern (up to 65 536), with its variance about it
+    s.configure(static_patterns=0)
+    every = np.mean([s.pattern(c, processed=False) for c in range(4125)], axis=0)
+    s.fit_noise()
+    bs = s.background_stats()
+    check("the static background is the average pattern", lattice_ok and bs["taken"] == bs["cells"] == 4125 and np.abs(s.pattern(0, "background") - every).max() < 1e-3
+          and 0 < bs["error_ratio"] < 0.1 and np.all(bs["curve"][bs["curve"][:, 2] > 0, 1] > 0),
+          f"over {len(cells)} patterns of a lattice, or by default all {bs['taken']}: its own noise {100 * bs['error_ratio']:.1f} % of a pattern's")
+    s.configure(static_patterns=1024)
     bg = s.pattern(0, "background")
     s.configure(static_background="none", dynamic_background="subtract")
     try:
@@ -725,6 +741,7 @@ def main():
     except Exception:
         refused = True
     check("the background subtracted can be looked at (and is refused when there is none)", np.abs(bg - avg).max() < 1e-3 * float(np.abs(avg).max()) and refused)
+    s.configure(static_patterns=0)
     # the dynamic background is a Gaussian blur of the pattern: a narrow one tap by tap out to
     # three sigma, a wide one from sums over boxes of pixels (prep.wgsl)
     stored = s.pattern(7, processed=False).astype(np.float64)
@@ -768,6 +785,36 @@ def main():
     dis = np.degrees(s.disorientation(r["quaternions"].reshape(-1, 4), q_ref))
     check("the nickel scan indexes as kikuchipy refined it", np.median(dis) < 0.6 and (dis < 3).mean() > 0.97 and r["ncc"].mean() > 0.45,
           f"median {np.median(dis):.3f}° apart, within 3°: {100 * (dis < 3).mean():.1f} %, mean NCC {r['ncc'].mean():.3f}, {4125 / dt:.0f} patterns/s")
+    # the master smoothed against aliasing per detector pixel: simulated patterns against each
+    # pixel as the true average over its footprint (8 × 8 times the pixels, unsmoothed, averaged)
+    a = ze.Solver()
+    try:
+        a.add_phase(NI)
+        q8 = np.random.default_rng(2).normal(size=(12, 4))
+        q8 = (q8 / np.linalg.norm(q8, axis=1, keepdims=True)).astype(np.float32)
+
+        def sim(h, antialias):
+            a.set_patterns(np.zeros((1, 12, h, h), np.float32))
+            a.set_geometry(pc=(0.5, 0.3, 0.6), sample_tilt_deg=70, detector_tilt_deg=0, px_um=0, rot=(0, 0, 0), plane_kind="none")
+            a.configure(master_antialias=antialias, master_smooth=0, clahe=False, mask=True)
+            return a.simulate(q8, cells=np.arange(12), phase=0).astype(np.float64)
+
+        truth = sim(480, False).reshape(12, 60, 8, 60, 8).mean((2, 4))
+        inside = (np.arange(60)[:, None] - 29.5) ** 2 + (np.arange(60)[None, :] - 29.5) ** 2 <= 30 ** 2
+
+        def miss(x):
+            x = x[:, inside] - x[:, inside].mean(1, keepdims=True)
+            t = truth[:, inside] - truth[:, inside].mean(1, keepdims=True)
+            return float(1 - ((x * t).sum(1) / np.sqrt((x * x).sum(1) * (t * t).sum(1))).mean())
+
+        none = miss(sim(60, False))
+        aa = miss(sim(60, True))
+        sm = a.smoothing()
+    finally:
+        a.close()
+    check("the master is smoothed against aliasing as much as each detector pixel's footprint needs",
+          aa < none / 10 and aa < 2.5e-3 and sm["levels"] >= 2 and sm["k_near"] > 1.5 * sm["k_far"] and sm["sigma_near"] > sm["sigma_far"] > 0,
+          f"1 − NCC against the pixels' true averages {aa:.1e} (unsmoothed {none:.1e}); footprint {sm['k_near']:.2f} to {sm['k_far']:.2f} master pixels, sigma {sm['sigma_near']:.2f} to {sm['sigma_far']:.2f}, {sm['levels']} smoothings")
     check("progress is reported as indexing goes", len(seen) >= 2 and all(a[0] < b[0] for a, b in zip(seen, seen[1:])) and seen[-1] == (4125, 4125), f"{seen}")
     # kikuchipy's orientations are in the frame this engine computes in: identified, they take
     # its axes with next to no misorientation left, and nothing else comes close

@@ -124,12 +124,16 @@ const PcaKey = struct {
 
 /// What a phase's master was filtered for at one level.
 const BakeKey = struct {
-    /// a pattern pixel of that level on the master's sheets, in sheet pixels, as a step of a
-    /// 5 % ladder (so a pattern centre that moves a little does not rebuild everything);
-    /// i32 minimum: unknown (no scan), the master stays as loaded
+    /// the smoothings stacked (detector.MasterGpu's lo, hi and stride): what the pattern's
+    /// pixels average, from the farthest from the pattern centre to the nearest
+    lo: i32,
+    hi: i32,
+    stride: i32,
+    /// a pattern pixel of that level at the pattern centre on the master's sheets, in sheet
+    /// pixels, as a step of a 5 % ladder (so a pattern centre that moves a little does not
+    /// rebuild everything): the size CLAHE's tiles and the band pass take there (0 when
+    /// neither is on); i32 minimum: unknown (no scan), the master stays as loaded
     px_q: i32,
-    /// in pattern pixels of that level
-    smooth: f64,
     bandpass: bool,
     fine: f64,
     coarse: f64,
@@ -597,12 +601,16 @@ pub const Engine = struct {
     /// shares of the stored patterns around it (`nl_view_side`² of them; 0: it was not averaged)
     nl_view: NlparSummary = .{ .noise = 0, .left = 1, .own = 1 },
     nl_view_shares: []f32 = &.{},
-    /// the last noise fit (fitNoise): its numbers, its curve, each stored pixel's noise against
-    /// the line; and the exact unbiased inverse for the (a, b) last asked of it
+    /// the scan's noise (fitNoise, or on first need: ensureNoise): its numbers, its curve, each
+    /// stored pixel's noise against the line; each phase's once the scan is indexed; and the
+    /// exact unbiased inverse for the (a, b) last asked of it
     noise_report: noise_mod.Report = .{},
     noise_fitted: bool = false,
     noise_curve: [noise_mod.BINS * 3]f32 = @splat(0),
     noise_map: []f32 = &.{},
+    noise_phases: std.ArrayList(PhaseNoise) = .empty,
+    /// ensureNoise tried once (a scan it cannot measure is not measured again on every batch)
+    noise_tried: bool = false,
     noise_inverse: ?struct { ab: [2]f32, inv: noise_mod.Inverse } = null,
     nl_view_side: u32 = 0,
     /// the cells of the batch after the one being indexed, and what the host has ready of them
@@ -616,9 +624,12 @@ pub const Engine = struct {
     ahead_red: std.ArrayList(f32) = .empty,
     ahead_reduced: bool = false,
     ahead_bin: f64 = 0,
-    /// the average pattern at stored size, and how many patterns it was asked over
+    /// the average pattern at stored size, how many patterns it was asked over (0: the
+    /// default's) and taken over, and the patterns' variance about it at each pixel
     avg: []f32 = &.{},
     avg_n: u32 = 0,
+    avg_taken: u32 = 0,
+    avg_var: []f32 = &.{},
     told_no_background: bool = false,
     /// each phase's spherical peaks; the refinement records; chance's mutual information
     peaks: std.ArrayList(Buf) = .empty,
@@ -693,6 +704,8 @@ pub const Engine = struct {
         gpa.free(self.nl_where);
         gpa.free(self.nl_view_shares);
         gpa.free(self.noise_map);
+        self.noise_phases.deinit(gpa);
+        gpa.free(self.avg_var);
         for (self.peaks.items) |*b| self.g.release(b);
         self.peaks.deinit(gpa);
         for (0..2) |k| inline for (.{ "raw", "pats", "items_gpu", "bg_gpu" }) |f| self.g.release(&@field(self, f)[k]);
@@ -784,12 +797,17 @@ pub const Engine = struct {
         self.clearFit();
         self.gpa.free(self.avg);
         self.avg = &.{};
+        self.gpa.free(self.avg_var);
+        self.avg_var = &.{};
         self.avg_n = 0;
+        self.avg_taken = 0;
         self.bg_key = .{ null, null };
         self.told_no_background = false;
         self.gpa.free(self.noise_map);
         self.noise_map = &.{};
         self.noise_fitted = false;
+        self.noise_phases.clearRetainingCapacity();
+        self.noise_tried = false;
     }
 
     /// The frame the maker's orientations in `ref` are in (with none, the scan file's own),
@@ -1364,34 +1382,41 @@ pub const Engine = struct {
         return cells;
     }
 
-    /// The average pattern at stored size, over settings.static_patterns patterns of a lattice.
+    /// Patterns the static background is averaged over when settings.static_patterns is 0:
+    /// every pattern of the map, up to this many on a lattice over it. Its own noise is then
+    /// 1 / 256 of one pattern's or less, where 1024 patterns leave 1 / 32 (and a few grains'
+    /// bands, on a coarse-grained map) in every pattern it is subtracted from.
+    pub const static_auto: u32 = 1 << 16;
+
+    /// The average pattern at stored size, over settings.static_patterns patterns of a lattice
+    /// (static_auto when it is 0), with the patterns' variance about it at every pixel.
     fn ensureAverage(self: *Engine) !void {
         if (self.avg.len != 0 and self.avg_n == self.set.static_patterns) return;
         const gpa = self.gpa;
         const i = try self.info();
         const px = @as(usize, i.pat_h) * i.pat_w;
         const bpp = bytesPerPixel(i.pixel);
-        const cells = try self.lattice(self.set.static_patterns);
+        const want = if (self.set.static_patterns == 0) static_auto else self.set.static_patterns;
+        const cells = try self.lattice(want);
         defer gpa.free(cells);
         const sum = try gpa.alloc(f64, px);
         defer gpa.free(sum);
         @memset(sum, 0);
+        const sq = try gpa.alloc(f64, px);
+        defer gpa.free(sq);
+        @memset(sq, 0);
+        const one = try gpa.alloc(f64, px);
+        defer gpa.free(one);
         var done: usize = 0;
         while (done < cells.len) {
+            if (self.cancel) return error.Cancelled;
             const n = @min(cells.len - done, 256);
             const bytes = try self.readCells(cells[done..][0..n], false);
             for (0..n) |k| {
-                const pat = bytes[k * px * bpp ..][0 .. px * bpp];
-                switch (i.pixel) {
-                    .u8 => for (sum, pat) |*a, v| {
-                        a.* += @floatFromInt(v);
-                    },
-                    .u16 => for (sum, 0..) |*a, j| {
-                        a.* += @floatFromInt(std.mem.readInt(u16, pat[2 * j ..][0..2], .little));
-                    },
-                    .f32 => for (sum, 0..) |*a, j| {
-                        a.* += @as(f32, @bitCast(std.mem.readInt(u32, pat[4 * j ..][0..4], .little)));
-                    },
+                noise_mod.decode(i.pixel, bytes[k * px * bpp ..][0 .. px * bpp], one);
+                for (sum, sq, one) |*a, *b, v| {
+                    a.* += v;
+                    b.* += v * v;
                 }
             }
             done += n;
@@ -1401,12 +1426,81 @@ pub const Engine = struct {
             gpa.free(self.avg);
             self.avg = &.{};
             self.avg = try gpa.alloc(f32, px);
+            gpa.free(self.avg_var);
+            self.avg_var = &.{};
+            self.avg_var = try gpa.alloc(f32, px);
         }
-        const k = 1.0 / @as(f64, @floatFromInt(cells.len));
-        for (self.avg, sum) |*a, v| a.* = @floatCast(v * k);
+        const nf: f64 = @floatFromInt(cells.len);
+        for (self.avg, self.avg_var, sum, sq) |*a, *v, s1, s2| {
+            const m = s1 / nf;
+            a.* = @floatCast(m);
+            v.* = @floatCast(if (cells.len > 1) @max(s2 - nf * m * m, 0) / (nf - 1) else 0);
+        }
         self.avg_n = self.set.static_patterns;
+        self.avg_taken = @intCast(cells.len);
         self.bg_key = .{ null, null };
-        self.events.log("static background: the average of {d} patterns over the map", .{cells.len});
+        self.events.log("static background: the average of {d} patterns over the map{s}", .{ cells.len, if (cells.len == i.rows * i.cols) " (all of them)" else "" });
+    }
+
+    /// The static background as averaged (settings.static_background "average"): how many
+    /// patterns, and per bin of its levels (noise.BINS between its extremes) the bin's mean
+    /// level, the patterns' mean variance about the average there, and its pixels.
+    pub const BackgroundStats = extern struct {
+        taken: u32 = 0,
+        bins: u32 = 0,
+        /// of the map's patterns
+        cells: u64 = 0,
+        lo: f64 = 0,
+        hi: f64 = 0,
+        /// the average's own noise against one pattern's (the noise fit's line at each
+        /// pixel's level, over the pixels): sqrt(mean variance / taken / mean line); 0 without
+        /// a noise model
+        error_ratio: f64 = 0,
+    };
+
+    pub fn backgroundStats(self: *Engine, curve: *[noise_mod.BINS * 3]f32) !BackgroundStats {
+        if (self.set.static_background != .average) return error.NoAverage;
+        try self.ensureAverage();
+        const i = try self.info();
+        var lo: f64 = std.math.inf(f64);
+        var hi: f64 = -std.math.inf(f64);
+        for (self.avg) |v| {
+            lo = @min(lo, v);
+            hi = @max(hi, v);
+        }
+        if (!(hi > lo)) hi = lo + 1;
+        var cnt: [noise_mod.BINS]f64 = @splat(0);
+        var smu: [noise_mod.BINS]f64 = @splat(0);
+        var sv: [noise_mod.BINS]f64 = @splat(0);
+        const model = self.noiseModel();
+        var vsum: f64 = 0;
+        var lsum: f64 = 0;
+        for (self.avg, self.avg_var) |m, v| {
+            const k: usize = @min(@as(usize, @intFromFloat((m - lo) / (hi - lo) * noise_mod.BINS)), noise_mod.BINS - 1);
+            cnt[k] += 1;
+            smu[k] += m;
+            sv[k] += v;
+            if (model) |ab| {
+                const line = ab[0] * m + ab[1];
+                if (line > 0) {
+                    vsum += v;
+                    lsum += line;
+                }
+            }
+        }
+        for (0..noise_mod.BINS) |k| {
+            curve[3 * k] = if (cnt[k] > 0) @floatCast(smu[k] / cnt[k]) else std.math.nan(f32);
+            curve[3 * k + 1] = if (cnt[k] > 0) @floatCast(sv[k] / cnt[k]) else std.math.nan(f32);
+            curve[3 * k + 2] = @floatCast(cnt[k]);
+        }
+        return .{
+            .taken = self.avg_taken,
+            .bins = noise_mod.BINS,
+            .cells = @as(u64, i.rows) * i.cols,
+            .lo = lo,
+            .hi = hi,
+            .error_ratio = if (lsum > 0) @sqrt(vsum / @as(f64, @floatFromInt(@max(self.avg_taken, 1))) / lsum) else 0,
+        };
     }
 
     /// The static background of a level on the device (null: none is subtracted).
@@ -1473,13 +1567,22 @@ pub const Engine = struct {
         };
     }
 
-    /// The generalized Anscombe transform's (a, b) at a level (settings.anscombe, noise_a,
-    /// noise_b): a reduced pixel averages binning² stored ones, which divides both. Null when
-    /// it is off or nothing is known of the noise.
+    /// The detector's noise, variance = a × mean + b in stored levels: settings noise_a and
+    /// noise_b when noise_a is set, else the scan's as fitted (null before a fit).
+    pub fn noiseModel(self: *const Engine) ?[2]f64 {
+        if (self.set.noise_a > 0) return .{ self.set.noise_a, self.set.noise_b };
+        if (self.noise_fitted and self.noise_report.a > 0) return .{ self.noise_report.a, self.noise_report.b };
+        return null;
+    }
+
+    /// The generalized Anscombe transform's (a, b) at a level (settings.anscombe, the noise
+    /// model): a reduced pixel averages binning² stored ones, which divides both. Null when it
+    /// is off or nothing is known of the noise.
     pub fn anscombeAt(self: *const Engine, lv: Level) ?[2]f32 {
-        if (!self.set.anscombe or !(self.set.noise_a > 0)) return null;
+        if (!self.set.anscombe) return null;
+        const ab = self.noiseModel() orelse return null;
         const f = self.binOf(lv);
-        return .{ @floatCast(self.set.noise_a / (f * f)), @floatCast(self.set.noise_b / (f * f)) };
+        return .{ @floatCast(ab[0] / (f * f)), @floatCast(ab[1] / (f * f)) };
     }
 
     fn maskOf(self: *const Engine, h: u32, w: u32) [3]f32 {
@@ -1526,6 +1629,12 @@ pub const Engine = struct {
     };
 
     fn uploadCellsAs(self: *Engine, cells: []const u64, levels: []const Level, how: Upload) !void {
+        // (the transform needs the noise: the scan's own, measured on first need, or none when
+        // the scan cannot be measured)
+        if (self.set.anscombe and !(self.set.noise_a > 0)) self.ensureNoise() catch |err| switch (err) {
+            error.Cancelled => return err,
+            else => self.events.log("noise: not measured ({s}), so the patterns go untransformed", .{@errorName(err)}),
+        };
         var need = [2]bool{ false, false };
         for (levels) |lv| need[@intFromEnum(lv)] = true;
         // the backgrounds first: averaging reads patterns through the same host buffer
@@ -1712,16 +1821,33 @@ pub const Engine = struct {
         return out;
     }
 
-    /// What a phase's master must be filtered for at a level: the patterns' own filters, at
-    /// the sizes they have on the sphere when a pattern pixel has its angular width.
+    /// What a phase's master must be filtered for at a level: the smoothings its pixels need
+    /// (smoothingRange), and the patterns' own filters at the sizes they have on the sphere when
+    /// a pattern pixel has its angular width.
     fn bakeKeyOf(self: *const Engine, p: *const Phase, lv: Level) BakeKey {
         const s = &self.set;
-        var key: BakeKey = .{ .px_q = std.math.minInt(i32), .smooth = s.master_smooth, .bandpass = s.bandpass, .fine = 0, .coarse = 0, .clahe = s.clahe, .tiles = 0, .bins = 0, .clip = 0 };
+        var key: BakeKey = .{ .lo = -1, .hi = -1, .stride = 1, .px_q = std.math.minInt(i32), .bandpass = s.bandpass, .fine = 0, .coarse = 0, .clahe = s.clahe, .tiles = 0, .bins = 0, .clip = 0 };
         const angle = self.pixelAngle(lv);
         const hw = self.patternShape(lv) catch return key;
         if (!(angle > 0)) return key;
+        const side = p.master.side;
+        if (self.smoothingRange(side, lv)) |r| {
+            key.lo = r.lo;
+            key.hi = r.hi;
+            // as many as one table of gradients (four floats a texel) holds within what the
+            // device binds and 128 MiB: every second step (or third, …) when there would be
+            // more
+            const cap = @min(@min(self.g.lim.max_storage_binding, self.g.lim.max_buffer), 128 << 20);
+            const per: u64 = 2 * @as(u64, side) * side * 16;
+            while (@as(u64, @intCast(@divTrunc(key.hi - key.lo + key.stride - 1, key.stride) + 1)) * per > cap and key.stride < 8) key.stride += 1;
+            key.hi = key.lo + key.stride * @divTrunc(key.hi - key.lo + key.stride - 1, key.stride);
+        } else |_| {}
+        if (!(s.bandpass or s.clahe)) {
+            key.px_q = 0;
+            return key;
+        }
         // the sheet spreads 2π steradians over side² pixels
-        const px = angle * @as(f64, @floatFromInt(p.master.side)) / @sqrt(2.0 * std.math.pi);
+        const px = angle * @as(f64, @floatFromInt(side)) / @sqrt(2.0 * std.math.pi);
         key.px_q = @intFromFloat(@round(@log(px) / @log(1.05)));
         const f = self.binOf(lv);
         if (s.bandpass) {
@@ -1731,11 +1857,151 @@ pub const Engine = struct {
         if (s.clahe) {
             // tiles as wide on the sphere as the patterns' are: pattern height / grid pixels
             const tile = @as(f64, @floatFromInt(hw[0])) / @as(f64, @floatFromInt(s.clahe_grid)) * px;
-            key.tiles = @intFromFloat(std.math.clamp(@round(@as(f64, @floatFromInt(p.master.side)) / tile), 1, 64));
+            key.tiles = @intFromFloat(std.math.clamp(@round(@as(f64, @floatFromInt(side)) / tile), 1, 64));
             key.bins = s.clahe_bins;
             key.clip = s.clahe_clip;
         }
         return key;
+    }
+
+    /// The pattern centre in a level's pixels under the geometry: the row and the column of the
+    /// detector point nearest the source, and the source's distance from the detector (null
+    /// without a scan).
+    fn patternCentrePx(self: *const Engine, lv: Level) ?[3]f32 {
+        const fr = self.frame(lv) catch return null;
+        const t = self.translationOf(&self.geo, lv) catch return null;
+        var d: [3]f64 = .{ 0, 0, 0 };
+        for (0..3) |a| {
+            d[0] -= fr.c0[a] * t[a];
+            d[1] -= fr.c1[a] * t[a];
+            d[2] += fr.c2[a] * t[a];
+        }
+        return .{ @floatCast(d[0]), @floatCast(d[1]), @floatCast(@abs(d[2])) };
+    }
+
+    /// A detector pixel's solid angle as settings.pixel_angle_deg makes it, against the
+    /// geometry's (1 without it).
+    fn pixelScale(self: *const Engine, lv: Level) f64 {
+        if (!(self.set.pixel_angle_deg > 0)) return 1;
+        const fr = self.frame(lv) catch return 1;
+        const t = self.translationOf(&self.geo, lv) catch return 1;
+        const dist = @abs(fr.c2[0] * t[0] + fr.c2[1] * t[1] + fr.c2[2] * t[2]);
+        const r = self.pixelAngle(lv) * dist;
+        return if (r > 0) r * r else 1;
+    }
+
+    /// The steps of the smoothing ladder (detector.MasterGpu) that a level's pixels under the
+    /// mask need, from the pixel farthest from the pattern centre to the nearest: what each
+    /// averages of a master of `side` (settings.master_antialias), with the extra smoothing
+    /// (settings.master_smooth). Taken on a lattice of pixels that holds the pattern's edges,
+    /// and at the pixel nearest the source point.
+    pub fn smoothingRange(self: *const Engine, side: u32, lv: Level) !Footprints {
+        const fr = try self.frame(lv);
+        const t = try self.translationOf(&self.geo, lv);
+        const probe: Probe = .{ .fr = fr, .t = t, .side = side, .antialias = self.set.master_antialias, .extra = self.set.master_smooth, .scale = self.pixelScale(lv) };
+        const h: f64 = @floatFromInt(fr.pat_h);
+        const w: f64 = @floatFromInt(fr.pat_w);
+        var r: Footprints = .{};
+        const nr = @min(fr.pat_h, 64);
+        const nc = @min(fr.pat_w, 64);
+        for (0..nr) |a| for (0..nc) |b| {
+            const row = @as(f64, @floatFromInt(a)) * (h - 1) / @as(f64, @floatFromInt(@max(nr - 1, 1)));
+            const col = @as(f64, @floatFromInt(b)) * (w - 1) / @as(f64, @floatFromInt(@max(nc - 1, 1)));
+            if (inMask(fr.mask, row, col)) probe.take(row, col, &r);
+        };
+        // the pixel nearest the source point: its foot on the detector, held to the pattern
+        // and the mask
+        var row = std.math.clamp(-(fr.c0[0] * t[0] + fr.c0[1] * t[1] + fr.c0[2] * t[2]), 0, h - 1);
+        var col = std.math.clamp(-(fr.c1[0] * t[0] + fr.c1[1] * t[1] + fr.c1[2] * t[2]), 0, w - 1);
+        if (fr.mask[2] > 0 and !inMask(fr.mask, row, col)) {
+            const dr = row - fr.mask[0];
+            const dc = col - fr.mask[1];
+            const f = @sqrt(fr.mask[2] / (dr * dr + dc * dc));
+            row = fr.mask[0] + dr * f;
+            col = fr.mask[1] + dc * f;
+        }
+        probe.take(row, col, &r);
+        if (r.lo > r.hi) return error.NoPixels;
+        return r;
+    }
+
+    /// What a level's pixels average of a master (smoothingRange): the steps of the smoothing
+    /// ladder they need, and the footprints (k², master pixels) of the pixel farthest from
+    /// the pattern centre and the nearest.
+    pub const Footprints = struct {
+        lo: i32 = std.math.maxInt(i32),
+        hi: i32 = std.math.minInt(i32),
+        k2_far: f64 = std.math.inf(f64),
+        k2_near: f64 = 0,
+    };
+
+    const Probe = struct {
+        fr: spherical.Frame,
+        t: rot.Vec3,
+        side: u32,
+        antialias: bool,
+        extra: f64,
+        scale: f64,
+
+        fn take(self: Probe, row: f64, col: f64, r: *Footprints) void {
+            const M = detector.MasterGpu;
+            var u: [3]f64 = undefined;
+            for (0..3) |a| u[a] = self.fr.c0[a] * row + self.fr.c1[a] * col + self.t[a];
+            const k2 = M.footprint(self.side, self.fr.c2, u, self.scale);
+            const j = M.stepOf(M.sigma2Of(k2, self.antialias, self.extra));
+            r.lo = @min(r.lo, j);
+            r.hi = @max(r.hi, j);
+            r.k2_far = @min(r.k2_far, k2);
+            r.k2_near = @max(r.k2_near, k2);
+        }
+    };
+
+    fn inMask(mask: [3]f32, row: f64, col: f64) bool {
+        const dr = row - mask[0];
+        const dc = col - mask[1];
+        return mask[2] <= 0 or dr * dr + dc * dc <= mask[2] * (1 + 1e-6);
+    }
+
+    /// How the first phase's master is smoothed for the level refinement works at
+    /// (`ze_smoothing`): a detector pixel's footprint and the sigma it reads, nearest the
+    /// pattern centre and farthest from it, and the smoothings stacked.
+    pub const Smoothing = extern struct {
+        /// master pixels across a detector pixel's footprint
+        k_near: f64 = 0,
+        k_far: f64 = 0,
+        /// sigma there, master pixels
+        sigma_near: f64 = 0,
+        sigma_far: f64 = 0,
+        side: u32 = 0,
+        levels: u32 = 0,
+        /// the steps stacked (detector.MasterGpu)
+        lo: i32 = -1,
+        hi: i32 = -1,
+        stride: i32 = 1,
+        pad: u32 = 0,
+    };
+
+    pub fn smoothing(self: *const Engine) !Smoothing {
+        if (self.phases.items.len == 0) return error.NoPhases;
+        const lv = self.levelOf(.refine);
+        const p = &self.phases.items[0];
+        const side = p.master.side;
+        const r = try self.smoothingRange(side, lv);
+        const key = self.bakeKeyOf(p, lv);
+        const M = detector.MasterGpu;
+        const s = &self.set;
+        const plain = key.px_q == std.math.minInt(i32) or (key.hi < 0 and !key.bandpass and !key.clahe);
+        return .{
+            .k_near = @sqrt(r.k2_near),
+            .k_far = @sqrt(r.k2_far),
+            .sigma_near = @sqrt(M.sigma2Of(r.k2_near, s.master_antialias, s.master_smooth)),
+            .sigma_far = @sqrt(M.sigma2Of(r.k2_far, s.master_antialias, s.master_smooth)),
+            .side = side,
+            .levels = if (plain) 1 else @intCast(@divTrunc(key.hi - key.lo, key.stride) + 1),
+            .lo = if (plain) -1 else key.lo,
+            .hi = if (plain) -1 else key.hi,
+            .stride = key.stride,
+        };
     }
 
     /// Bring every phase's filtered master up to date with the settings and the geometry, at
@@ -1745,17 +2011,25 @@ pub const Engine = struct {
         for (self.phases.items) |*p| for (levels) |lv| {
             const k = @intFromEnum(lv);
             const key = self.bakeKeyOf(p, lv);
-            if (p.baked[k] != null and std.meta.eql(p.baked[k].?, key)) continue;
-            try self.bakeMaster(p, lv, key);
-            self.prep.gradient(p.det[k].buf, p.master.side, &p.det[k].grad);
-            p.baked[k] = key;
-            p.serial[k] +%= 1;
+            if (p.baked[k] == null or !std.meta.eql(p.baked[k].?, key)) {
+                try self.bakeMaster(p, lv, key);
+                p.baked[k] = key;
+                p.serial[k] +%= 1;
+            }
+            // (which smoothing a pixel reads: set every time; the tables stay)
+            p.det[k].antialias = self.set.master_antialias;
+            p.det[k].extra = @floatCast(self.set.master_smooth);
+            p.det[k].scale = @floatCast(self.pixelScale(lv));
+            p.det[k].centre = self.patternCentrePx(lv) orelse p.det[k].centre;
         };
     }
 
-    /// Filter the master's sheets for a level (on the device), normalize them together and
-    /// keep them on both sides. The order is the patterns': what a pixel averages (smoothing),
-    /// CLAHE, band pass.
+    /// Filter the master's sheets for a level (on the device) at each smoothing the key
+    /// stacks, normalize them all by one mean and one spread (a lighter smoothing keeps more
+    /// contrast, as a smaller pixel does), and keep them on the device with their gradients;
+    /// the host keeps the smoothing at the pattern centre (`work`: the harmonics, the views and
+    /// the plane fit's own masters start from it). The order is the patterns': what a pixel
+    /// averages (smoothing), CLAHE, band pass.
     fn bakeMaster(self: *Engine, p: *Phase, lv: Level, key: BakeKey) !void {
         const g = &self.g;
         const gpa = self.gpa;
@@ -1769,63 +2043,95 @@ pub const Engine = struct {
             p.work[k] = try gpa.alloc(f32, n);
         }
         const work = p.work[k];
-        @memcpy(work, m.raw);
-        g.ensure(&p.det[k].buf, n * 4);
-        p.det[k].side = side;
-        const buf = p.det[k].buf;
-        g.writeSlice(buf, 0, f32, m.raw);
-        if (key.px_q == std.math.minInt(i32)) return;
-        const px = std.math.pow(f64, 1.05, @floatFromInt(key.px_q));
-        const smooth = key.smooth * px;
-        if (!(smooth > 0.05 or key.bandpass or key.clahe)) return;
-        var fine = key.fine * px;
-        if (key.clahe) {
-            self.prep.sphereBlur(buf, side, smooth);
-            self.prep.filter(buf, 2, side, side, .{ .clahe = true, .clahe_grid = key.tiles, .clahe_bins = key.bins, .clahe_clip = key.clip, .normalize = false });
-            // CLAHE works on the sheets as images, which the crystal's symmetry does not
-            // respect: average the result over the master's own point group
-            if (m.ops.len > 1) {
-                const rows = try gpa.alloc([4]f32, m.ops.len * 3);
-                defer gpa.free(rows);
-                for (m.ops, 0..) |op, j| for (0..3) |r| {
-                    rows[j * 3 + r] = .{ @floatCast(op[r * 3]), @floatCast(op[r * 3 + 1]), @floatCast(op[r * 3 + 2]), 0 };
-                };
-                var ops = g.storage(rows.len * 16);
-                defer g.release(&ops);
-                g.writeSlice(ops, 0, [4]f32, rows);
-                self.prep.symmetrize(buf, side, ops, @intCast(m.ops.len));
+        const det = &p.det[k];
+        det.side = side;
+        if (key.px_q == std.math.minInt(i32) or (key.hi < 0 and !key.bandpass and !key.clahe)) {
+            // as loaded
+            det.lo = -1;
+            det.hi = -1;
+            det.stride = 1;
+            @memcpy(work, m.raw);
+            g.ensure(&det.buf, n * 4);
+            g.writeSlice(det.buf, 0, f32, m.raw);
+            self.prep.gradient(det.buf, side, &det.grad);
+            return;
+        }
+        det.lo = key.lo;
+        det.hi = key.hi;
+        det.stride = key.stride;
+        const count: usize = det.levels();
+        g.ensure(&det.buf, count * n * 4);
+        g.ensure(&det.grad, count * n * 16);
+        const px = if (key.px_q == 0) 1 else std.math.pow(f64, 1.05, @floatFromInt(key.px_q));
+        const host = try gpa.alloc(f32, count * n);
+        defer gpa.free(host);
+        const lows = try gpa.alloc(f32, if (key.bandpass) count * n else 0);
+        defer gpa.free(lows);
+        var raw = g.storage(n * 4);
+        defer g.release(&raw);
+        g.writeSlice(raw, 0, f32, m.raw);
+        var buf = g.storage(n * 4);
+        defer g.release(&buf);
+        var low: Buf = .{};
+        defer g.release(&low);
+        if (key.bandpass) low = g.storage(n * 4);
+        // CLAHE works on the sheets as images, which the crystal's symmetry does not respect:
+        // its result is averaged over the master's own point group
+        var ops: Buf = .{};
+        defer g.release(&ops);
+        const symmetric = key.clahe and m.ops.len > 1;
+        if (symmetric) {
+            const rows = try gpa.alloc([4]f32, m.ops.len * 3);
+            defer gpa.free(rows);
+            for (m.ops, 0..) |op, j| for (0..3) |r| {
+                rows[j * 3 + r] = .{ @floatCast(op[r * 3]), @floatCast(op[r * 3 + 1]), @floatCast(op[r * 3 + 2]), 0 };
+            };
+            ops = g.storage(rows.len * 16);
+            g.writeSlice(ops, 0, [4]f32, rows);
+        }
+        for (0..count) |l| {
+            const smooth = detector.MasterGpu.sigmaOf(key.lo + @as(i32, @intCast(l)) * key.stride);
+            g.copy(raw, 0, buf, 0, n * 4);
+            var fine = key.fine * px;
+            if (key.clahe) {
+                self.prep.sphereBlur(buf, side, smooth);
+                self.prep.filter(buf, 2, side, side, .{ .clahe = true, .clahe_grid = key.tiles, .clahe_bins = key.bins, .clahe_clip = key.clip, .normalize = false });
+                if (symmetric) self.prep.symmetrize(buf, side, ops, @intCast(m.ops.len));
+            } else {
+                // what the pixel averages and the band pass's fine Gaussian compose into one
+                fine = @sqrt(smooth * smooth + fine * fine);
+                if (!key.bandpass) self.prep.sphereBlur(buf, side, smooth);
             }
-        } else {
-            // what the pixel averages and the band pass's fine Gaussian compose into one
-            fine = @sqrt(smooth * smooth + fine * fine);
-            if (!key.bandpass) self.prep.sphereBlur(buf, side, smooth);
+            if (key.bandpass) {
+                // the difference of two smoothings on the sphere
+                g.copy(buf, 0, low, 0, n * 4);
+                self.prep.sphereBlur(buf, side, fine);
+                self.prep.sphereBlur(low, side, key.coarse * px);
+                g.read(low, 0, std.mem.sliceAsBytes(lows[l * n ..][0..n]));
+            }
+            g.read(buf, 0, std.mem.sliceAsBytes(host[l * n ..][0..n]));
         }
-        if (key.bandpass) {
-            // the difference of two smoothings on the sphere
-            var low = g.storage(n * 4);
-            defer g.release(&low);
-            g.copy(buf, 0, low, 0, n * 4);
-            self.prep.sphereBlur(buf, side, fine);
-            self.prep.sphereBlur(low, side, key.coarse * px);
-            const lo_h = try gpa.alloc(f32, n);
-            defer gpa.free(lo_h);
-            g.read(buf, 0, std.mem.sliceAsBytes(work));
-            g.read(low, 0, std.mem.sliceAsBytes(lo_h));
-            try g.wait();
-            for (work, lo_h) |*v, l| v.* -= l;
-        } else {
-            g.read(buf, 0, std.mem.sliceAsBytes(work));
-            try g.wait();
-        }
-        // one scale for both sheets again
+        try g.wait();
+        if (key.bandpass) for (host, lows) |*v, lw| {
+            v.* -= lw;
+        };
+        // one mean and one scale for every sheet of every smoothing
         var sum: f64 = 0;
-        for (work) |v| sum += v;
-        const mean = sum / @as(f64, @floatFromInt(n));
+        for (host) |v| sum += v;
+        const mean = sum / @as(f64, @floatFromInt(host.len));
         var ss: f64 = 0;
-        for (work) |v| ss += (v - mean) * (v - mean);
-        const scale = 1.0 / @max(@sqrt(ss / @as(f64, @floatFromInt(n))), 1e-30);
-        for (work) |*v| v.* = @floatCast((v.* - mean) * scale);
-        g.writeSlice(buf, 0, f32, work);
+        for (host) |v| ss += (v - mean) * (v - mean);
+        const scale = 1.0 / @max(@sqrt(ss / @as(f64, @floatFromInt(host.len))), 1e-30);
+        for (host) |*v| v.* = @floatCast((v.* - mean) * scale);
+        g.writeSlice(det.buf, 0, f32, host);
+        var grad: Buf = .{};
+        defer g.release(&grad);
+        for (0..count) |l| {
+            g.copy(det.buf, l * n * 4, buf, 0, n * 4);
+            self.prep.gradient(buf, side, &grad);
+            g.copy(grad, 0, det.grad, l * n * 16, n * 16);
+        }
+        @memcpy(work, host[(count - 1) * n ..][0..n]);
     }
 
     /// Spherical indexing at bandwidth L against every phase's master as filtered for `lv`
@@ -2692,31 +2998,112 @@ pub const Engine = struct {
     /// the curve and each detector pixel's noise stay for `noiseCurve` and the pattern view
     /// `noise`.
     pub fn fitNoise(self: *Engine) !noise_mod.Report {
+        const rep = try self.fitScanNoise();
+        try self.fitPhaseNoise();
+        return rep;
+    }
+
+    /// The scan's noise, measured once: what the transform and the views use when the noise
+    /// is not set by hand.
+    pub fn ensureNoise(self: *Engine) !void {
+        if (self.noise_fitted or self.noise_tried) return;
+        self.noise_tried = true;
+        _ = try self.fitScanNoise();
+    }
+
+    /// The most quads a measurement reads: at most 2^27 pixels.
+    fn noiseBudget(self: *const Engine) !usize {
+        const i = try self.info();
+        const px: usize = @as(usize, i.pat_h) * i.pat_w;
+        return @min(self.set.noise_quads, @max(16, (@as(usize, 1) << 27) / (4 * px)));
+    }
+
+    /// The scan's noise from quads whose middles lie on a lattice over the map.
+    fn fitScanNoise(self: *Engine) !noise_mod.Report {
         const gpa = self.gpa;
         const i = try self.info();
         if (i.cols < 3 or i.rows < 2) return error.MapTooNarrow;
-        const h = i.pat_h;
-        const w = i.pat_w;
-        const px: usize = @as(usize, h) * w;
-        const pb = try self.patternBytes();
-        // (at most 2^27 pixels read)
-        const budget: u32 = @intCast(@max(16, (@as(usize, 1) << 27) / (4 * px)));
-        const mids = try self.lattice(@min(self.set.noise_quads, budget));
+        const mids = try self.lattice(@intCast(try self.noiseBudget()));
         defer gpa.free(mids);
         for (mids) |*c| {
             const row = c.* / i.cols;
             c.* = row * i.cols + std.math.clamp(c.* % i.cols, 1, i.cols - 2);
         }
+        const px: usize = @as(usize, i.pat_h) * i.pat_w;
+        if (self.noise_map.len != px) {
+            gpa.free(self.noise_map);
+            self.noise_map = &.{};
+            self.noise_map = try gpa.alloc(f32, px);
+        }
+        self.noise_fitted = false;
+        const rep = try self.measureNoise(mids, &self.noise_curve, self.noise_map);
+        self.noise_report = rep;
+        self.noise_fitted = true;
+        self.noise_inverse = null;
+        self.events.log("noise: variance {d:.5} × mean + {d:.4} (stored levels, means {d:.1} to {d:.1}); each row's own offset {d:.3}, each column's {d:.3}; correlation with the next pixel {d:.3} along a row, {d:.3} along a column; from {d} quads of {d}", .{ rep.a, rep.b, rep.lo, rep.hi, rep.row_sd, rep.col_sd, rep.corr_x, rep.corr_y, rep.used, rep.quads });
+        return rep;
+    }
+
+    /// Each phase's noise once the scan is indexed with more than one phase: from quads whose
+    /// four cells were all indexed as that phase and accepted, evenly over those. A phase's
+    /// screen yield differs with what its electrons leave behind, so its line can too. Phases
+    /// with fewer than 16 such quads get none.
+    fn fitPhaseNoise(self: *Engine) !void {
+        const gpa = self.gpa;
+        self.noise_phases.clearRetainingCapacity();
+        const i = try self.info();
+        const cells: usize = @as(usize, i.rows) * i.cols;
+        if (self.phases.items.len < 2 or self.res.phase.len != cells or i.cols < 3 or i.rows < 2) return;
+        const budget = try self.noiseBudget();
+        var list: std.ArrayList(u64) = .empty;
+        defer list.deinit(gpa);
+        for (0..self.phases.items.len) |pi| {
+            list.clearRetainingCapacity();
+            const want: i32 = @intCast(pi);
+            for (0..i.rows) |r| for (1..i.cols - 1) |c| {
+                const mid = r * i.cols + c;
+                const below = if (r + 1 < i.rows) mid + i.cols else mid - i.cols;
+                const ok = for ([_]usize{ mid - 1, mid, mid + 1, below }) |x| {
+                    if (self.res.phase[x] != want or self.res.sweep[x] < 0) break false;
+                } else true;
+                if (ok) try list.append(gpa, mid);
+            };
+            if (list.items.len < 16) continue;
+            // evenly over them
+            const n = @min(budget, list.items.len);
+            const mids = try gpa.alloc(u64, n);
+            defer gpa.free(mids);
+            for (mids, 0..) |*m, k| m.* = list.items[(2 * k + 1) * list.items.len / (2 * n)];
+            var out: PhaseNoise = .{ .phase = @intCast(pi), .rep = undefined };
+            out.rep = try self.measureNoise(mids, &out.curve, null);
+            try self.noise_phases.append(gpa, out);
+            self.events.log("noise of phase {d}: variance {d:.5} × mean + {d:.4} (means {d:.1} to {d:.1}; {d} quads of {d})", .{ pi, out.rep.a, out.rep.b, out.rep.lo, out.rep.hi, out.rep.used, n });
+        }
+    }
+
+    /// The noise one phase's cells show (fitPhaseNoise).
+    pub const PhaseNoise = struct {
+        phase: u32,
+        rep: noise_mod.Report,
+        curve: [noise_mod.BINS * 3]f32 = @splat(0),
+    };
+
+    /// Measure the noise on the quads with these middles (each with its left and right
+    /// neighbours and the cell below, or above on the last row): the more alike half, every
+    /// stored pixel (the noise is the camera's: a mask would leave out the dim levels that pin
+    /// the line's foot). `map` (when given) gets each pixel's noise against the line.
+    fn measureNoise(self: *Engine, mids: []const u64, curve: *[noise_mod.BINS * 3]f32, map: ?[]f32) !noise_mod.Report {
+        const gpa = self.gpa;
+        const i = try self.info();
+        const h = i.pat_h;
+        const w = i.pat_w;
+        const px: usize = @as(usize, h) * w;
+        const pb = try self.patternBytes();
         const n = mids.len;
-        // the pixels measured: inside the mask
+        if (n == 0) return error.TooFewPixels;
         const take = try gpa.alloc(bool, px);
         defer gpa.free(take);
-        const mk = self.maskOf(h, w);
-        for (take, 0..) |*t, p| {
-            const dy = @as(f32, @floatFromInt(p / w)) - mk[0];
-            const dx = @as(f32, @floatFromInt(p % w)) - mk[1];
-            t.* = !(mk[2] > 0) or dy * dy + dx * dx <= mk[2];
-        }
+        @memset(take, true);
         const clip: [2]f64 = switch (i.pixel) {
             .u8 => .{ 0, 255 },
             .u16 => .{ 0, 65535 },
@@ -2735,6 +3122,7 @@ pub const Engine = struct {
         // a read at a time: at most 32 MB of stored patterns
         const cn: usize = @max(1, (32 << 20) / (4 * pb));
         const cells = try gpa.alloc(u64, 4 * @min(cn, n));
+        defer gpa.free(cells);
         const quad = struct {
             fn of(c: u64, rows: u64, cols: u64, out: []u64) void {
                 const row = c / cols;
@@ -2742,7 +3130,6 @@ pub const Engine = struct {
                 out[0..4].* = .{ c - 1, c, c + 1, below };
             }
         };
-        defer gpa.free(cells);
 
         // pass 1: how alike each quad is, and the levels the middles take
         const score = try gpa.alloc(f64, n);
@@ -2764,7 +3151,7 @@ pub const Engine = struct {
                 score[t0 + j] = @min(@min(noise_mod.ncc(coarse[1], coarse[0]), noise_mod.ncc(coarse[1], coarse[2])), noise_mod.ncc(coarse[1], coarse[3]));
                 var p: usize = (t0 + j) % stride;
                 while (p < px) : (p += stride) {
-                    if (take[p] and trio[1][p] > clip[0] and trio[1][p] < clip[1]) try sample.append(gpa, trio[1][p]);
+                    if (trio[1][p] > clip[0] and trio[1][p] < clip[1]) try sample.append(gpa, trio[1][p]);
                 }
             }
             t0 += k;
@@ -2783,14 +3170,14 @@ pub const Engine = struct {
         const sorted = try gpa.dupe(f64, score);
         defer gpa.free(sorted);
         std.mem.sort(f64, sorted, {}, std.sort.asc(f64));
-        const cut = sorted[n / 2];
+        const cut_at = sorted[n / 2];
 
         // pass 2: the sums over the quads kept
         var acc = try noise_mod.Acc.init(gpa, h, w, take, clip, range);
         defer acc.deinit(gpa);
         var kept: std.ArrayList(u64) = .empty;
         defer kept.deinit(gpa);
-        for (mids, score) |c, sc| if (sc >= cut) try kept.append(gpa, c);
+        for (mids, score) |c, sc| if (sc >= cut_at) try kept.append(gpa, c);
         t0 = 0;
         while (t0 < kept.items.len) {
             if (self.cancel) return error.Cancelled;
@@ -2804,19 +3191,9 @@ pub const Engine = struct {
             t0 += k;
             self.events.emit(.{ .kind = "progress", .stage = "noise", .done = n + t0 * n / @max(kept.items.len, 1), .total = 2 * n });
         }
-        if (self.noise_map.len != px) {
-            gpa.free(self.noise_map);
-            self.noise_map = &.{};
-            self.noise_map = try gpa.alloc(f32, px);
-        }
-        const rep = acc.finish(@intCast(n), &self.noise_curve, self.noise_map);
-        self.noise_report = rep;
-        self.noise_fitted = true;
-        // (four figures: the fit is good to about a percent, and the settings are read by people)
-        self.set.noise_a = noise_mod.figures(@max(rep.a, 0), 4);
-        self.set.noise_b = noise_mod.figures(rep.b, 4);
-        self.events.log("noise: variance {d:.5} × mean + {d:.4} (stored levels, means {d:.1} to {d:.1}); each row's own offset {d:.3}, each column's {d:.3}; correlation with the next pixel {d:.3} along a row, {d:.3} along a column; from {d} quads of {d}", .{ rep.a, rep.b, rep.lo, rep.hi, rep.row_sd, rep.col_sd, rep.corr_x, rep.corr_y, rep.used, n });
-        return rep;
+        const scratch = try gpa.alloc(f32, if (map == null) px else 0);
+        defer gpa.free(scratch);
+        return acc.finish(@intCast(n), curve, map orelse scratch);
     }
 
     /// The variance curve the last noise fit measured: (mean, variance, pixels) per bin; null
