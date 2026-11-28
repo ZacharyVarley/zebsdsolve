@@ -336,6 +336,48 @@
             <button type="button" data-dock="z" aria-pressed="false" title="How the indexed cells' matches stand above chance, with the acceptance threshold">z</button>
             <button type="button" data-dock="master" aria-pressed="true" title="A master pattern: a phase's, or the last simulated one">master</button>
           </div>
+          <span class="bench-opts" data-for="votes">
+            <span class="lbl">tier</span>
+            <div class="seg" id="votes-levels" role="tablist" title="Every tier the search scored, in order. Each is centred on the last one's winner and narrower (or as wide and moved, when the winner was on the border)."></div>
+            <div class="seg" id="votes-what" role="tablist" title="What the volume and the slices show: the density of the patterns' ballots, which chose the winner, or the patterns' mean correlation">
+              <button type="button" data-what="ballots" aria-pressed="true">ballots</button>
+              <button type="button" data-what="mean" aria-pressed="false">mean NCC</button>
+            </div>
+            <span class="lbl">slices</span>
+            <div class="seg" id="votes-mode" role="tablist" title="Every slice along one axis, side by side">
+              <button type="button" data-mode="z" aria-pressed="true" title="Every x–y slice, side by side along z">z</button>
+              <button type="button" data-mode="y" aria-pressed="false" title="Every x–z slice, side by side along y">y</button>
+              <button type="button" data-mode="x" aria-pressed="false" title="Every y–z slice, side by side along x">x</button>
+            </div>
+            <label class="check" title="A disc on each candidate that some fit pattern scores highest under, larger the more patterns choose it. A vote is trustworthy where the patterns agree."><input type="checkbox" id="votes-pats"> per pattern</label>
+          </span>
+          <span class="bench-opts" data-for="plane">
+            <div class="seg" id="plane-mode" role="tablist" title="How the fit is shown: each pattern-centre coordinate's trend along the map's rows and columns, or the three together as colour over the map">
+              <button type="button" data-mode="trends" aria-pressed="true">trends</button>
+              <button type="button" data-mode="colour" aria-pressed="false">colour</button>
+            </div>
+            <dl class="marks" id="plane-key" title="The trends' marks"><dt class="dot">●</dt><dd>bin median</dd><dt>┃</dt><dd>quartiles</dd><dt class="fit">━</dt><dd>fit</dd><dt class="pt">■</dt><dd>pattern</dd><dt class="out">■</dt><dd>left out</dd></dl>
+          </span>
+          <span class="bench-opts" data-for="master" id="master-opts">
+            <select id="master-src" title="Which master pattern: a candidate phase's, or the last simulated one"></select>
+            <select id="master-stage" title="A phase's master as it was loaded, or filtered: after the master filters under Patterns (CLAHE, the band pass, the smoothing), as patterns are matched with it">
+              <option value="stored">as stored</option>
+              <option value="filtered">filtered</option>
+            </select>
+            <div class="seg" id="master-site" role="tablist" title="The simulated master of every site together (weighted by their shares), or of one site alone (or click its name under Simulate)" hidden></div>
+            <div class="seg" id="view-half" role="tablist" title="What is shown of the sphere. For a crystal without a centre of symmetry the two hemispheres differ: look at both, one, or the difference I(d) − I(−d) of the upper and the lower one's inversion (orange: brighter, blue: darker).">
+              <button type="button" data-half="both" aria-pressed="true" title="Both hemispheres, each seen from above (Lambert and stereographic projections)">both</button>
+              <button type="button" data-half="north" aria-pressed="false" title="The upper (northern) hemisphere alone">north</button>
+              <button type="button" data-half="south" aria-pressed="false" title="The lower (southern) hemisphere alone, seen from above">south</button>
+              <button type="button" data-half="diff" aria-pressed="false" title="The upper hemisphere less the lower one's inversion, I(d) − I(−d): zero everywhere for a crystal with a centre of symmetry">N − S′</button>
+            </div>
+            <div class="seg" id="view-mode" role="tablist" title="How the sphere is drawn. Drag to rotate it (flat projections, locked: to move it), shift-drag to move it, scroll to zoom about the pointer, control-scroll to spin it, double-click for the first view.">
+              <button type="button" data-view="globe" aria-pressed="true" title="The sphere seen from outside">globe</button>
+              <button type="button" data-view="lambert" aria-pressed="false" title="The two hemispheres as equal-area (Lambert) squares, as master patterns are stored">Lambert</button>
+              <button type="button" data-view="stereographic" aria-pressed="false" title="The two hemispheres as stereographic discs: angles kept, areas not">stereographic</button>
+              <button type="button" data-view="joint" aria-pressed="false" title="The whole sphere in one square: the upper Lambert square in the middle (a diamond), the lower one's four triangles folded out into the corners (the joint Rosca–Lambert projection)">joint Lambert</button>
+            </div>
+          </span>
           <span class="grow"></span>
           <span class="meta" id="dock-meta"></span>
         </div>
@@ -350,30 +392,15 @@
           <div class="dock-view" id="dock-votes" hidden>
             <div class="votes pcv" id="votes-body" data-empty="1">
               <section class="zone pcv-search" id="votes-grid" data-mode="z">
-                <header class="zone-bar">
-                  <div class="seg" id="votes-levels" role="tablist" title="Every tier the search scored, in order. Each is centred on the last one's winner and narrower (or as wide and moved, when the winner was on the border)."></div>
-                  <span class="meta" id="votes-meta"></span>
-                  <span class="grow"></span>
-                  <div class="seg" id="votes-what" role="tablist" title="What the volume and the slices show: the density of the patterns' ballots, which chose the winner, or the patterns' mean correlation">
-                    <button type="button" data-what="ballots" aria-pressed="true">ballots</button>
-                    <button type="button" data-what="mean" aria-pressed="false">mean NCC</button>
-                  </div>
-                </header>
                 <div class="votes-empty" id="votes-hint">
                   <p class="hint">search plan</p>
                   <pre class="readout" id="votes-plan"></pre>
                 </div>
                 <div class="pcv-body">
-                  <figure class="space"><div class="well"><canvas id="votes-3d" width="1" height="1"></canvas></div><figcaption><span id="votes-3d-cap"></span></figcaption></figure>
+                  <figure class="space"><div class="well" title="The tier's candidates: drag to rotate the volume, click a candidate to put the cross-hair on it, double-click for the first view"><canvas id="votes-3d" width="1" height="1"></canvas></div></figure>
                   <figure class="every"><div class="well" tabindex="0" title="Click a slice to move the cross-hair; scroll over the slices, or drag the slider, to step through them; the arrow keys and Page Up / Page Down do the same"><canvas id="votes-all" width="1" height="1"></canvas><svg id="votes-all-over" class="over"></svg></div>
                     <figcaption>
-                      <div class="seg" id="votes-mode" role="tablist" title="Every slice along one axis, side by side">
-                        <button type="button" data-mode="z" aria-pressed="true" title="Every x–y slice, side by side along z">z</button>
-                        <button type="button" data-mode="y" aria-pressed="false" title="Every x–z slice, side by side along y">y</button>
-                        <button type="button" data-mode="x" aria-pressed="false" title="Every y–z slice, side by side along x">x</button>
-                      </div>
-                    <label class="check" title="A disc on each candidate that some fit pattern scores highest under, larger the more patterns choose it. A vote is trustworthy where the patterns agree."><input type="checkbox" id="votes-pats"> per pattern</label>
-                      <span id="votes-all-cap"></span><input type="range" class="slide" id="votes-all-slide" min="0" max="0" step="1">
+                      <span id="votes-all-cap"></span><span class="axes" id="votes-all-axes"></span><input type="range" class="slide" id="votes-all-slide" min="0" max="0" step="1">
                     </figcaption>
                   </figure>
                   <div class="vote-read">
@@ -390,38 +417,11 @@
           </div>
           <div class="dock-view" id="dock-plane" hidden>
             <div class="plane-wrap" id="plane-body" hidden>
-              <div class="view-bar">
-                <div class="seg" id="plane-mode" role="tablist" title="How the fit is shown: each pattern-centre coordinate's trend along the map's rows and columns, or the three together as colour over the map">
-                  <button type="button" data-mode="trends" aria-pressed="true">trends</button>
-                  <button type="button" data-mode="colour" aria-pressed="false">colour</button>
-                </div>
-              </div>
               <div class="well"><canvas id="plane-canvas" width="1" height="1"></canvas></div>
-              <p class="hint" id="plane-cap"></p>
             </div>
             <p class="hint" id="plane-hint">No plane fit yet</p>
           </div>
           <div class="dock-view" id="dock-master" data-empty="1">
-            <div class="view-bar">
-              <select id="master-src" title="Which master pattern: a candidate phase's, or the last simulated one"></select>
-              <select id="master-stage" title="A phase's master as it was loaded, or filtered: after the master filters under Patterns (CLAHE, the band pass, the smoothing), as patterns are matched with it">
-                <option value="stored">as stored</option>
-                <option value="filtered">filtered</option>
-              </select>
-              <div class="seg" id="master-site" role="tablist" title="The simulated master of every site together (weighted by their shares), or of one site alone (or click its name under Simulate)" hidden></div>
-              <div class="seg" id="view-half" role="tablist" title="What is shown of the sphere. For a crystal without a centre of symmetry the two hemispheres differ: look at both, one, or the difference I(d) − I(−d) of the upper and the lower one's inversion (orange: brighter, blue: darker).">
-                <button type="button" data-half="both" aria-pressed="true" title="Both hemispheres, each seen from above (Lambert and stereographic projections)">both</button>
-                <button type="button" data-half="north" aria-pressed="false" title="The upper (northern) hemisphere alone">north</button>
-                <button type="button" data-half="south" aria-pressed="false" title="The lower (southern) hemisphere alone, seen from above">south</button>
-                <button type="button" data-half="diff" aria-pressed="false" title="The upper hemisphere less the lower one's inversion, I(d) − I(−d): zero everywhere for a crystal with a centre of symmetry">N − S′</button>
-              </div>
-              <div class="seg" id="view-mode" role="tablist" title="How the sphere is drawn. Drag to rotate it (flat projections, locked: to move it), shift-drag to move it, scroll to zoom about the pointer, control-scroll to spin it, double-click for the first view.">
-                <button type="button" data-view="globe" aria-pressed="true" title="The sphere seen from outside">globe</button>
-                <button type="button" data-view="lambert" aria-pressed="false" title="The two hemispheres as equal-area (Lambert) squares, as master patterns are stored">Lambert</button>
-                <button type="button" data-view="stereographic" aria-pressed="false" title="The two hemispheres as stereographic discs: angles kept, areas not">stereographic</button>
-                <button type="button" data-view="joint" aria-pressed="false" title="The whole sphere in one square: the upper Lambert square in the middle (a diamond), the lower one's four triangles folded out into the corners (the joint Rosca–Lambert projection)">joint Lambert</button>
-              </div>
-            </div>
             <div class="well globe-well" id="master-well">
               <div class="well-tools tl">
                 <label class="check" id="view-stereo-box" title="The globe as a stereogram: two views, one for each eye, side by side, for parallel viewing (look through the screen, as at something far off, until the two fuse). The globes stand as far apart as the eyes; their rotation against each other is the eyes' angle on the sphere at the distance set below."><input type="checkbox" id="view-stereo"> stereo</label>
@@ -444,7 +444,7 @@
             </div>
             <p class="hint" id="master-hint">No master pattern</p>
           </div>
-          <div class="dock-view" id="dock-z" hidden>
+          <div class="dock-view" id="dock-z" data-empty="1" hidden>
             <div class="well"><canvas id="zhist" width="1" height="1"></canvas></div>
             <p class="hint" id="z-hint">not indexed</p>
           </div>

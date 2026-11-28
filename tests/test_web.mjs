@@ -215,7 +215,7 @@ try {
     ${KV}
     const plane = { pc: window.ze.geometry.pc, s: (performance.now() - t0) / 1000, readout: kvOf("fit-readout", "plane-said"), kind: window.ze.geometry.planeKind,
       said: document.getElementById("plane-state").textContent, shown: !document.getElementById("dock-plane").hidden && document.getElementById("plane-canvas").width > 40,
-      points: window.ze.planePoints().cells.length, cap: document.getElementById("plane-cap").textContent };
+      points: window.ze.planePoints().cells.length, cap: document.getElementById("dock-meta").textContent };
     document.querySelector('#dock-kind [data-dock="votes"]').click();
     // the plane fit moved the pattern centre: the slices cut through it again
     const cross = /cross-hair\\s+([\\d.]+) ([\\d.]+) ([\\d.]+)/.exec(document.getElementById("votes-readout").textContent).slice(1).map(Number);
@@ -306,7 +306,7 @@ try {
   check("the votes view shows how the search went", fits.vote.view.grids >= 3 && fits.vote.view.every > 9 && fits.vote.view.moved && fits.vote.view.marks > 0 && fits.vote.view.marksOff === 0,
     `${fits.vote.view.grids} tiers, slices ${fits.vote.view.every} cells across, ${fits.vote.view.marks} candidates some pattern prefers; ${fits.vote.view.readout}`);
   check("the volume shows the ballots that chose, or the mean correlation", fits.vote.what.differ && /^ballots\s+\d+ \/ \d+ at the winner$/.test(fits.vote.what.said), fits.vote.what.said);
-  check("its volume can be gone through slice by slice", fits.vote.volume.slid && fits.vote.volume.scrolled && fits.vote.volume.steps === 5 && fits.vote.volume.every > 9 && fits.vote.volume.shown && /^y = [\d.]+ \(\d+\/\d+\)$/.test(fits.vote.volume.alongY),
+  check("its volume can be gone through slice by slice", fits.vote.volume.slid && fits.vote.volume.scrolled && fits.vote.volume.steps === 5 && fits.vote.volume.every > 9 && fits.vote.volume.shown && /^y [\d.]+ · \d+ \/ \d+$/.test(fits.vote.volume.alongY),
     `${fits.vote.volume.steps} slices along z by the slider and the wheel (${fits.vote.volume.cap.trim()}); every z side by side, ${fits.vote.volume.every} cells across`);
   const off = Math.max(...fits.follow.cross.map((v, i) => Math.abs(v - fits.plane.pc[i])));
   check("the slices follow the pattern centre a fit moves", fits.follow.following && off < 0.006,
@@ -527,7 +527,7 @@ try {
     // its line; the master's smoothing says what it is
     document.querySelector('#dock-kind [data-dock="bg"]').click();
     const noiseCap = () => document.getElementById("bg-noise-cap").textContent;
-    for (let i = 0; i < 100 && !/–/.test(noiseCap()); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 100 && !/[0-9]/.test(noiseCap()); i++) await new Promise((r) => setTimeout(r, 100));
     const chart = document.getElementById("noise-chart");
     const cd = chart.getContext("2d").getImageData(0, 0, chart.width, chart.height).data;
     let lit = 0;
@@ -540,7 +540,7 @@ try {
     Math.abs(noise.a - 1) < 0.1 && Math.abs(noise.b) < 1 && noise.set === 0 && /var/.test(noise.kv) && /row σ/.test(noise.kv) && /averaged/.test(noise.kv) && noise.on && noise.finite && noise.off,
     `variance ${noise.a} × mean + ${noise.b} (counted electrons: 1 and 0), the setting left at ${noise.set}; ${noise.kv}`);
   check("the noise is drawn beside the static background, and the master's smoothing says what it is",
-    /^noise \/ line · [\d.]+ – [\d.]+$/.test(noise.view.noise) && /^static background · [\d,]+ patterns/.test(noise.view.still) && noise.view.map > 1 && noise.view.lit > 100 && /footprint/.test(noise.smooth) && /levels/.test(noise.smooth),
+    /^noise \/ line\s+[\d.]+\s+[\d.]+$/.test(noise.view.noise) && /^static background · [\d,]+ patterns/.test(noise.view.still) && noise.view.map > 1 && noise.view.lit > 100 && /footprint/.test(noise.smooth) && /levels/.test(noise.smooth),
     `${noise.view.still}; ${noise.view.noise}; ${noise.view.lit} pixels of the curve; ${noise.smooth}`);
   // back to the example for what follows
   await evaluate(`${job("btn-example")} return 1;`);
@@ -709,7 +709,7 @@ try {
     // the cell beside it, and how the electrons spread
     const cc = document.querySelector("#cell-well canvas");
     const cell = { drawn: !cc.hidden && cc.width > 100 && inkOf(cc)[1] > 500, legend: document.querySelector("#cell-well .cell-legend").textContent, labels: [...document.querySelectorAll("#cell-well .edge-label")].map((e) => e.textContent).join(""),
-      energy: document.getElementById("energy-readout").textContent, bars: document.querySelectorAll("#energy-e .bar.on").length };
+      energy: document.getElementById("energy-readout").textContent, depth: document.getElementById("energy-z").textContent, bars: document.querySelectorAll("#energy-e .bar.on").length };
     ${job("btn-sim-phase")}
     const ph = window.ze.phases;
     return { group: document.getElementById("crystal-group").textContent, readout, shown, dock, distinct, cell, added: ph.length - before, last: ph[ph.length - 1], npz: window.ze.simulationNpz().length,
@@ -763,12 +763,12 @@ try {
     return { panned, spun, linked, right, right2, allOff, back: picked() === "" && document.getElementById("energy-all").getAttribute("aria-pressed") === "true" };`);
   check("a locked flat projection pans on a drag and spins on control-scroll; linked, the cell rotates the master", views.panned && views.spun && views.linked, JSON.stringify(views));
   check("the arrow keys step the energy bins, and integrated goes back to them all", views.right === "0" && views.right2 === "1" && views.allOff && views.back, `bins ${views.right}, ${views.right2}`);
-  // the Simulate step's dock is the master's alone; a bin's bar and a site's name show their own
+  // the Simulate step's bench is the master's alone; a bin's bar and a site's name show their own
   // master; a site's B and the free lattice parameters are typed in, the tied ones following
   const parts = await evaluate(`
     const mc = document.querySelector("#master-well canvas");
     const inkOf = (c) => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i]) | 0; return h; };
-    const docks = document.getElementById("dock-kind").offsetParent === null;
+    const docks = [...document.getElementById("dock-kind").children].filter((b) => !b.hidden).map((b) => b.dataset.dock).join() === "master";
     document.querySelector('#master-src').value = "-1";
     document.querySelector('#master-src').dispatchEvent(new Event("change"));
     await new Promise((r) => setTimeout(r, 400));
@@ -795,7 +795,7 @@ try {
     a.dispatchEvent(new Event("change"));
     const c = window.ze.crystal();
     return { docks, bin, site, b: c.sites[0].b_iso, cell: c.cell, free: c.free.join(), reading: !!c.reading };`);
-  check("on the Simulate step the dock is the master's, and a bin's bar or a site shows its own", parts.docks && parts.bin.value === "0" && parts.bin.other && parts.bin.marked && parts.site.value === "1" && parts.site.binBack && parts.site.other,
+  check("on the Simulate step the bench is the master's, and a bin's bar or a site shows its own", parts.docks && parts.bin.value === "0" && parts.bin.other && parts.bin.marked && parts.site.value === "1" && parts.site.binBack && parts.site.other,
     `bin ${parts.bin.value}, site ${parts.site.value}`);
   // a master switched off stays listed and leaves the engine; the globe zooms about its middle; the
   // cell as 3 × 3 × 3 cells
@@ -898,8 +898,8 @@ try {
     const panel = document.querySelector('.panel[data-tab="simulate"]');
     const order = ["btn-simulate", "sim-result"].map((id) => document.getElementById(id).getBoundingClientRect().top);
     const beam = panel.querySelector('[data-group="simbeam"]').getBoundingClientRect().top;
-    return { on, wider, simAbove: order[0] < beam && order[1] < beam, bar: document.querySelector(".dock-pane > .pane-bar").offsetParent === null };`);
-  check("the globe can be a stereogram, the Simulate button and its result sit above the beam settings, the dock's bar is gone there", ster.on.changed && ster.on.bar && ster.on.labels === "500 mm/60 mm" && ster.on.labelsOver >= 2 && ster.wider && ster.simAbove && ster.bar, JSON.stringify(ster));
+    return { on, wider, simAbove: order[0] < beam && order[1] < beam, bar: document.querySelector(".dock-pane > .pane-bar").offsetParent !== null && document.getElementById("master-src").offsetParent !== null && document.getElementById("view-mode").offsetParent !== null };`);
+  check("the globe can be a stereogram, the Simulate button and its result sit above the beam settings, the bench's bar holds the master's controls there", ster.on.changed && ster.on.bar && ster.on.labels === "500 mm/60 mm" && ster.on.labelsOver >= 2 && ster.wider && ster.simAbove && ster.bar, JSON.stringify(ster));
 
   // one hemisphere for a crystal with a centre of symmetry, both (and their difference) without;
   // zoom about the pointer and pan on the flat projections
@@ -937,7 +937,7 @@ try {
   check("a crystal with a centre of symmetry shows one hemisphere, one without both and their difference; the projections zoom", halves.centro.pressed === "north" && halves.centro.diffOff && halves.non.pressed === "both" && halves.non.diffOn && halves.distinct === 3 && halves.zoomed, JSON.stringify(halves));
   check("a site's B and the free lattice parameters can be typed in, the tied ones following", Math.abs(parts.b - 0.8) < 1e-9 && parts.cell[0] === 3.2 && parts.cell[1] === 3.2 && parts.cell[5] === 120 && parts.free === "true,false,true,false,false,false" && parts.reading,
     `B ${parts.b} Å², cell ${parts.cell.map((v) => +v.toFixed(4)).join(" ")}`);
-  check("the crystal's cell is drawn and named, with its electrons' energy and depth", sim.cell.drawn && /Ga/.test(sim.cell.legend) && /N/.test(sim.cell.legend) && sim.cell.labels === "abc" && /mean depth/.test(sim.cell.energy) && sim.cell.bars > 0,
+  check("the crystal's cell is drawn and named, with its electrons' energy and depth", sim.cell.drawn && /Ga/.test(sim.cell.legend) && /N/.test(sim.cell.legend) && sim.cell.labels === "abc" && /mean loss/.test(sim.cell.energy) && /mean depth/.test(sim.cell.depth) && sim.cell.bars > 0,
     `legend ${sim.cell.legend}; ${sim.cell.energy}`);
 
   // UP and ANG files: selected together, or the ANG added from the scan facts after the UP opened alone

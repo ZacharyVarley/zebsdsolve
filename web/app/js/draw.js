@@ -46,6 +46,19 @@ export function quantiles(data, qlo, qhi) {
   return [s[Math.floor(qlo * (s.length - 1))], s[Math.floor(qhi * (s.length - 1))]];
 }
 
+/** Round values between lo and hi, about `most` of them at most: steps of 1, 2, 2.5 or 5 times
+ *  a power of ten, with the decimals they need. */
+export function ticks(lo, hi, most) {
+  const raw = (hi - lo) / Math.max(1, most);
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const m = [1, 2, 2.5, 5, 10].find((k) => k * p >= raw * (1 - 1e-9));
+  const step = m * p;
+  const dec = Math.max(0, -Math.floor(Math.log10(p) + 1e-9) + (m === 2.5 ? 1 : 0));
+  const out = [];
+  for (let k = Math.ceil(lo / step - 1e-9); k * step <= hi + 1e-12 * Math.abs(hi); k++) out.push(k * step + 0);
+  return { out, dec, step };
+}
+
 // viridis, sampled
 const VIRIDIS = [[68, 1, 84], [72, 35, 116], [64, 67, 135], [52, 94, 141], [41, 120, 142], [32, 144, 140], [34, 167, 132], [68, 190, 112], [121, 209, 81], [189, 222, 38], [253, 231, 36]];
 

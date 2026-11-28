@@ -159,38 +159,48 @@ export function createVotes({ geometry, setPc }) {
     s.title = `Slide through the ${n} slices along ${name} (or scroll over the slice)`;
   }
 
-  /** Every slice along one axis as tiles of one image, as many across as fills the well best. */
+  /** Every slice along one axis as tiles of one image, as many across as makes them largest,
+   *  each under a band (whole cells, a line of text at least) that names it. */
   function drawEvery(l, next, lo, hi) {
     const [h, v, f] = ALONG[view.mode];
     const ax = axesOf(l), n = sizes(l);
     const canvas = $("votes-all"), over = $("votes-all-over");
     const well = canvas.parentElement;
     const W = Math.max(well.clientWidth, 1), H = Math.max(well.clientHeight, 1);
-    let cols = 1, best = 0;
+    let cols = 1, band = 1, best = 0;
     for (let c = 1; c <= n[f]; c++) {
       const rows = Math.ceil(n[f] / c);
-      const s = Math.min(W / (c * (n[h] + 1) - 1), H / (rows * (n[v] + 1) - 1));
-      if (s > best) { best = s; cols = c; }
+      for (let b = 1; ; b++) {
+        const s = Math.min(W / (c * (n[h] + 1) - 1), H / (rows * (n[v] + 1 + b) - 1));
+        if (s * b >= 15 || b >= 8) { if (s > best) { best = s; cols = c; band = b; } break; }
+      }
     }
     const rows = Math.ceil(n[f] / cols);
-    const tw = n[h] + 1, th = n[v] + 1;
+    const tw = n[h] + 1, th = n[v] + 1 + band;
     canvas.width = cols * tw - 1;
     canvas.height = rows * th - 1;
     const ctx = canvas.getContext("2d");
     const img = ctx.createImageData(canvas.width, canvas.height);
-    for (let k = 0; k < n[f]; k++) paint(img, canvas.width, l, h, v, f, k, (k % cols) * tw, Math.floor(k / cols) * th, lo, hi);
+    for (let k = 0; k < n[f]; k++) paint(img, canvas.width, l, h, v, f, k, (k % cols) * tw, Math.floor(k / cols) * th + band, lo, hi);
     ctx.putImageData(img, 0, 0);
     over.replaceChildren();
     fit(canvas, over);
     const u = canvas.width / Math.max(parseFloat(canvas.style.width) || 1, 1);
     for (let k = 0; k < n[f]; k++) {
-      const ox = (k % cols) * tw, oy = Math.floor(k / cols) * th;
+      const ox = (k % cols) * tw, oy = Math.floor(k / cols) * th + band;
+      const on = k === view.at[f];
       marks(over, l, next, h, v, f, k, ox, oy, u, false);
-      if (k === view.at[f]) over.append(svg("rect", { x: ox, y: oy, width: n[h], height: n[v], fill: "none", stroke: "#e6e6e8", "stroke-width": 1.5 * u }));
+      if (on) over.append(svg("rect", { x: ox, y: oy, width: n[h], height: n[v], fill: "none", stroke: "#e6e6e8", "stroke-width": 1.5 * u }));
+      const name = svg("text", { x: ox, y: oy - 4 * u, "font-size": 10.5 * u, "font-family": "ui-monospace, Consolas, monospace", fill: on ? "#e6e6e8" : "#7c7c84" });
+      name.textContent = `${NAMES[f]} ${ax[f][k].toFixed(4)}`;
+      over.append(name);
     }
-    view.tiles = { h, v, f, cols, tw, th };
-    $("votes-all-cap").textContent = `${NAMES[f]} = ${ax[f][view.at[f]].toFixed(4)} (${view.at[f] + 1}/${n[f]})`;
-    $("votes-all-cap").title = `Slices along ${NAMES[f]}, ${NAMES[h]} across and ${NAMES[v]} down; the outlined one`;
+    view.tiles = { h, v, f, cols, tw, th, band };
+    const ends = (a) => `${ax[a][0].toFixed(4)} … ${ax[a][n[a] - 1].toFixed(4)}`;
+    $("votes-all-cap").textContent = `${NAMES[f]} ${ax[f][view.at[f]].toFixed(4)} · ${view.at[f] + 1} / ${n[f]}`;
+    $("votes-all-cap").title = `The outlined slice, along ${NAMES[f]}`;
+    $("votes-all-axes").textContent = `${NAMES[h]} → ${ends(h)}   ${NAMES[v]} ↓ ${ends(v)}`;
+    $("votes-all-axes").title = `In each slice ${NAMES[h]} runs across and ${NAMES[v]} down`;
     slider("votes-all-slide", n[f], view.at[f], NAMES[f]);
   }
 
@@ -326,9 +336,6 @@ export function createVotes({ geometry, setPc }) {
       ctx.fillStyle = "#9d9da4";
       ctx.fillText(`${NAMES[a]} ${ax[a][0].toFixed(3)} … ${ax[a][n[a] - 1].toFixed(3)}`, Math.max(52, Math.min(W - 52, best.p[0] + (dx / d) * 16)), Math.max(8, Math.min(H - 8, best.p[1] + (dy / d) * 12)));
     }
-    const [slo, shi] = range(l.scores);
-    $("votes-3d-cap").textContent = `${n[0]} × ${n[1]} × ${n[2]} · NCC ${slo.toFixed(4)} – ${shi.toFixed(4)}`;
-    $("votes-3d-cap").title = "The tier's candidates; drag to rotate the volume, click a candidate to put the cross-hair on it";
   }
 
   function draw() {
@@ -336,7 +343,7 @@ export function createVotes({ geometry, setPc }) {
     const empty = !L || !L.length;
     // (the comparison beside stands either way; the search's own parts wait for a fit)
     $("votes-body").dataset.empty = empty ? "1" : "0";
-    $("votes-meta").textContent = "";
+    document.querySelector('.bench-opts[data-for="votes"]').dataset.empty = empty ? "1" : "0";
     if (empty || $("dock-votes").hidden) return;
     const l = L[view.level], next = L[view.level + 1];
     const ax = axesOf(l);
@@ -367,9 +374,11 @@ export function createVotes({ geometry, setPc }) {
       ...(l.walked ? ["winner on the edge: next tier moved"] : []),
       l.density ? `ballots    ${l.inliers} / ${l.ballots} at the winner` : `patterns   ${agree} / ${l.patBest.length} prefer the winner`,
     ].join("\n");
+    // the tier: its candidates, its half-widths about its centre, the range of its scores
     const span = (a) => (a.length > 1 ? `±${((a[a.length - 1] - a[0]) / 2).toFixed(4)}` : "fixed");
-    $("votes-meta").textContent = `x ${span(l.x)}  y ${span(l.y)}  z ${span(l.z)}`;
-    $("votes-meta").title = `Tier ${view.level + 1} of ${L.length}: its half-widths about its centre`;
+    const n = sizes(l);
+    $("dock-meta").textContent = `${n[0]} × ${n[1]} × ${n[2]}  ·  x ${span(l.x)}  y ${span(l.y)}  z ${span(l.z)}  ·  NCC ${slo.toFixed(4)} – ${shi.toFixed(4)}`;
+    $("dock-meta").title = `Tier ${view.level + 1} of ${L.length}: its candidates, its half-widths about its centre, and the range of their mean NCC`;
   }
 
   // ── moving the cross-hair ──
@@ -387,14 +396,15 @@ export function createVotes({ geometry, setPc }) {
     const canvas = $("votes-all");
     const to = (e) => {
       if (!view.levels || !view.tiles) return;
-      const { h, v, f, cols, tw, th } = view.tiles;
+      const { h, v, f, cols, tw, th, band } = view.tiles;
       const r = canvas.getBoundingClientRect();
       const n = sizes(view.levels[view.level]);
       const x = ((e.clientX - r.left) / r.width) * canvas.width, y = ((e.clientY - r.top) / r.height) * canvas.height;
       const col = Math.floor(x / tw), row = Math.floor(y / th);
       const k = row * cols + col;
-      if (col >= cols || k >= n[f] || x - col * tw >= n[h] || y - row * th >= n[v]) return;
-      move({ [f]: k, [h]: Math.floor(x - col * tw), [v]: Math.floor(y - row * th) });
+      const a = x - col * tw, b = y - row * th - band;
+      if (col >= cols || k >= n[f] || a >= n[h] || b < 0 || b >= n[v]) return;
+      move({ [f]: k, [h]: Math.floor(a), [v]: Math.floor(b) });
     };
     canvas.addEventListener("click", to);
     canvas.addEventListener("mousemove", (e) => { if (e.buttons === 1) to(e); });

@@ -2,7 +2,7 @@
 // passes files and settings in and draws what comes out; every number it shows is the engine's.
 import { Zebsdsolve, PLANE_MODELS } from "../zebsdsolve/zebsdsolve.js";
 import { GEOMETRY, buildFields, groupOf } from "./fields.js";
-import { drawGray, drawSigned, drawHeat, fit, svg, download, quantiles } from "./draw.js";
+import { drawGray, drawSigned, drawHeat, fit, svg, download, quantiles, ticks } from "./draw.js";
 import { createVotes } from "./votes.js";
 import { createPlaneView } from "./planeview.js";
 import { MasterView, PROJECTIONS } from "./masterview.js";
@@ -841,7 +841,7 @@ function showMaster() {
     }));
   }
   showHalf(src);
-  $("dock-master").dataset.empty = src === null ? "1" : "0";
+  $("dock-master").dataset.empty = $("master-opts").dataset.empty = src === null ? "1" : "0";
   if (!$("dock-master").hidden) {
     const meta = src === null ? "" : src >= 0
       ? `${phases[src].side} × ${phases[src].side} / hemisphere${phases[src].voltageKv ? ` · ${phases[src].voltageKv} kV` : ""}`
@@ -1014,7 +1014,9 @@ function showEnergy() {
   st.energySolved = same ? st.sim.nBinsRun : 0;
   $("energy-all").disabled = !same;
   $("energy-all").setAttribute("aria-pressed", String(!same || st.simBin === null));
-  $("energy-readout").textContent = m ? `${m.bins.length} bins of ${m.bin_kev} keV${same ? `, ${st.sim.nBinsRun} solved` : ""} · mean loss ${m.mean_loss_kev.toFixed(2)} keV · mean depth ${m.mean_depth_nm.toFixed(1)} nm, 90 % within ${m.depth90_nm.toFixed(1)} nm` : "";
+  // (the depths are marked on the chart; the line holds what it does not show)
+  $("energy-readout").textContent = m ? `${m.bins.length} × ${m.bin_kev} keV${same ? ` · ${st.sim.nBinsRun} solved` : ""} · mean loss ${m.mean_loss_kev.toFixed(2)} keV` : "";
+  $("energy-readout").title = m ? `${m.bins.length} energy bins of ${m.bin_kev} keV${same ? `, ${st.sim.nBinsRun} of them solved by the last simulation` : ""}; the electrons' mean energy loss ${m.mean_loss_kev.toFixed(2)} keV; their mean depth ${m.mean_depth_nm.toFixed(1)} nm, 90 % from within ${m.depth90_nm.toFixed(1)} nm` : "";
 }
 
 /** A CIF's text to the engine, which reads it (or says why not). */
@@ -1857,11 +1859,17 @@ async function runTune() {
   });
 }
 
-/** How the indexed cells' matches stand above chance: a histogram of z with the threshold. */
+/** How the indexed cells' matches stand above chance: a histogram of z (each phase's share
+ *  stacked, when there are more than one), the acceptance threshold marked, counts up the side. */
 function drawZ() {
   const canvas = $("zhist");
   const R = st.results;
   if ($("dock-z").hidden) return;
+  const zs = [], of = [];
+  let settled = 0;
+  if (R) for (let i = 0; i < R.z.length; i++) if (R.phase[i] >= 0) { zs.push(R.z[i]); of.push(R.phase[i]); if (R.sweep[i] >= 0) settled++; }
+  $("dock-z").dataset.empty = zs.length ? "0" : "1";
+  if (!zs.length) return;
   const well = canvas.parentElement;
   const dpr = window.devicePixelRatio || 1;
   const W = Math.max(50, well.clientWidth), H = Math.max(40, well.clientHeight);
@@ -1872,48 +1880,88 @@ function drawZ() {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
-  const zs = [];
-  let settled = 0;
-  if (R) for (let i = 0; i < R.z.length; i++) if (R.phase[i] >= 0) { zs.push(R.z[i]); if (R.sweep[i] >= 0) settled++; }
-  if (!zs.length) { $("z-hint").textContent = "not indexed"; return; }
   // the threshold on z's scale: the calibration's own, or the absolute NMI's place on it
   const t = st.settings.accept_nmi > 0 && st.chance ? (st.settings.accept_nmi - st.chance.median) / st.chance.spread : st.settings.accept_z;
   const [q0, q1] = quantiles(Float32Array.from(zs), 0.002, 0.998);
   const lo = Math.min(q0, 0, t) - 1, hi = Math.max(q1, t) + 1;
-  const nb = Math.max(20, Math.min(120, Math.floor(W / 6)));
-  const counts = new Float64Array(nb);
+  const phases = st.ze ? st.ze.phases : [];
+  const np = Math.max(1, phases.length, ...of.map((p) => p + 1));
+  const pad = { l: 58, r: 16, t: 24, b: 38 };
+  const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const nb = Math.max(20, Math.min(120, Math.floor(pw / 7)));
+  const counts = Array.from({ length: np }, () => new Float64Array(nb));
+  const each = new Float64Array(np);
   let accepted = 0;
-  for (const z of zs) {
+  zs.forEach((z, i) => {
     if (z >= t) accepted++;
-    counts[Math.max(0, Math.min(nb - 1, Math.floor(((z - lo) / (hi - lo)) * nb)))]++;
+    counts[of[i]][Math.max(0, Math.min(nb - 1, Math.floor(((z - lo) / (hi - lo)) * nb)))]++;
+    each[of[i]]++;
+  });
+  let top = 1;
+  for (let b = 0; b < nb; b++) { let c = 0; for (let p = 0; p < np; p++) c += counts[p][b]; top = Math.max(top, c); }
+  const yt = ticks(0, top, Math.max(2, Math.min(6, Math.floor(ph / 40))));
+  top = Math.max(top, yt.out[yt.out.length - 1]);
+  const X = (z) => pad.l + ((z - lo) / (hi - lo)) * pw;
+  const Y = (c) => pad.t + ph - (c / top) * ph;
+  ctx.font = "10.5px ui-monospace, Consolas, monospace";
+  // counts up the side, a faint line across at each
+  ctx.strokeStyle = "#1c1c20"; ctx.lineWidth = 1;
+  ctx.fillStyle = "#9d9da4"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const v of yt.out) {
+    const y = Math.round(Y(v)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + pw, y); ctx.stroke();
+    ctx.fillText(v.toLocaleString(), pad.l - 6, y);
   }
-  const top = Math.max(...counts);
-  const pad = { l: 8, r: 8, t: 8, b: 18 };
-  const x = (z) => pad.l + ((z - lo) / (hi - lo)) * (W - pad.l - pad.r);
-  const bw = (W - pad.l - pad.r) / nb;
+  // the bars: each phase's share stacked in its colour (one phase: gold), dim below the threshold
+  const bw = pw / nb;
   for (let b = 0; b < nb; b++) {
     const zc = lo + ((b + 0.5) / nb) * (hi - lo);
-    const h = (counts[b] / top) * (H - pad.t - pad.b);
-    ctx.fillStyle = zc >= t ? "#d6b064" : "#55555c";
-    ctx.fillRect(pad.l + b * bw + 0.5, H - pad.b - h, Math.max(1, bw - 1), h);
+    let acc = 0;
+    for (let p = 0; p < np; p++) {
+      const c = counts[p][b];
+      if (!c) continue;
+      ctx.globalAlpha = zc >= t ? 1 : np > 1 ? 0.35 : 1;
+      ctx.fillStyle = np > 1 ? PHASE_COLORS[p % PHASE_COLORS.length] : zc >= t ? "#d6b064" : "#55555c";
+      ctx.fillRect(pad.l + b * bw + 0.5, Y(acc + c), Math.max(1, bw - 1), Y(acc) - Y(acc + c));
+      acc += c;
+    }
   }
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = "#2b2b30";
+  ctx.beginPath(); ctx.moveTo(pad.l, pad.t + ph + 0.5); ctx.lineTo(pad.l + pw, pad.t + ph + 0.5); ctx.stroke();
+  // the threshold, named at its top
+  const tx = Math.round(X(t)) + 0.5;
   ctx.strokeStyle = "#e6e6e8";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(Math.round(x(t)) + 0.5, pad.t);
-  ctx.lineTo(Math.round(x(t)) + 0.5, H - pad.b);
-  ctx.stroke();
-  ctx.fillStyle = "#9d9da4";
-  ctx.font = "11px ui-monospace, Consolas, monospace";
-  ctx.textBaseline = "top";
-  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find((d) => (hi - lo) / d <= 10) || 1000;
-  for (let z = Math.ceil(lo / step) * step; z <= hi; z += step) {
-    ctx.textAlign = "center";
-    ctx.fillText(String(z), x(z), H - pad.b + 4);
+  ctx.beginPath(); ctx.moveTo(tx, pad.t - 4); ctx.lineTo(tx, pad.t + ph); ctx.stroke();
+  ctx.fillStyle = "#e6e6e8"; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  ctx.fillText(st.settings.accept_nmi > 0 ? `NMI ≥ ${st.settings.accept_nmi}  (z ${t.toFixed(1)})` : `z ≥ ${t}`, tx + 5, pad.t - 8);
+  // z along the bottom, and the axes' names
+  ctx.fillStyle = "#9d9da4"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  const xt = ticks(lo, hi, Math.max(4, Math.min(14, Math.floor(pw / 70))));
+  for (const v of xt.out) ctx.fillText(v.toFixed(xt.dec), X(v), pad.t + ph + 5);
+  ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+  ctx.fillText("z", pad.l + pw / 2, pad.t + ph + 21);
+  ctx.save();
+  ctx.translate(14, pad.t + ph / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textBaseline = "middle";
+  ctx.fillText("cells", 0, 0);
+  ctx.restore();
+  // each phase's colour and cells, in the top right corner
+  if (np > 1) {
+    ctx.font = "10.5px ui-monospace, Consolas, monospace";
+    ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    const rows = [...Array(np).keys()].map((p) => [p, `${phases[p]?.name || `phase ${p + 1}`}  ${each[p].toLocaleString()}`]);
+    const kw = Math.max(...rows.map(([, s]) => ctx.measureText(s).width)) + 22;
+    rows.forEach(([p, s], i) => {
+      const y = pad.t + 8 + 16 * i, x = pad.l + pw - kw;
+      ctx.fillStyle = PHASE_COLORS[p % PHASE_COLORS.length]; ctx.fillRect(x, y - 4, 9, 9);
+      ctx.fillStyle = "#d6d6da"; ctx.fillText(s, x + 15, y + 0.5);
+    });
   }
   const sorted = zs.slice().sort((a, b) => a - b);
-  $("z-hint").textContent = `cells ${zs.length.toLocaleString()} · median z ${sorted[sorted.length >> 1].toFixed(1)} · ≥ ${st.settings.accept_nmi > 0 ? `NMI ${st.settings.accept_nmi} (z ${t.toFixed(1)})` : `z ${t}`} ${accepted.toLocaleString()} (${((100 * accepted) / zs.length).toFixed(1)} %) · accepted ${settled.toLocaleString()}`;
-  $("z-hint").title = "The indexed cells; the median z; those at or above the threshold (gold); those accepted (at or above it, and settled)";
+  $("dock-meta").textContent = `${zs.length.toLocaleString()} cells  ·  median z ${sorted[sorted.length >> 1].toFixed(1)}  ·  at the threshold or above ${accepted.toLocaleString()} (${((100 * accepted) / zs.length).toFixed(1)} %)  ·  accepted ${settled.toLocaleString()}`;
+  $("dock-meta").title = "The indexed cells; the median z; those at or above the threshold; those accepted (at or above it, and settled)";
 }
 
 // ── docks, enabling, files ──
@@ -1927,7 +1975,10 @@ function selectDock(kind, step = app.dataset.tab || "data") {
   if (step !== tab) return;
   for (const b of $("dock-kind").children) b.setAttribute("aria-pressed", String(b.dataset.dock === kind));
   for (const k of ["bg", "votes", "plane", "master", "z"]) $(`dock-${k}`).hidden = k !== kind;
+  // (the bar carries the view's own controls, and says what it shows on its right)
+  $("dock-kind").closest(".dock-pane").dataset.bench = kind;
   $("dock-meta").textContent = "";
+  $("dock-meta").title = "";
   if (kind === "master") showMaster();
   if (kind === "votes") votes.draw();
   if (kind === "plane") planeView.draw();
@@ -2169,7 +2220,11 @@ async function showBg() {
       if (stale()) return;
       const [lo, hi] = quantiles(m, 0.01, 0.99);
       drawHeat($("bg-noise"), m, w, h, lo, hi);
-      $("bg-noise-cap").textContent = `noise / line · ${lo.toFixed(2)} – ${hi.toFixed(2)}`;
+      // (its colours' key in the caption: the low end, the colours, the high end)
+      const bar = document.createElement("span");
+      bar.className = "cbar";
+      bar.append(` ${lo.toFixed(2)} `, document.createElement("i"), ` ${hi.toFixed(2)}`);
+      $("bg-noise-cap").replaceChildren("noise / line", bar);
     }
   } catch (e) {
     if (!stale() && !st.gpuLost) log(`background view: ${e.message || e}`, true);
@@ -2207,7 +2262,9 @@ function drawNoise() {
   const about = bg ? binsOf(bg.curve, 1) : [];
   const own = about.map(([m, v]) => [m, v / Math.max(bg.taken, 1)]);
   const xs = [...series.flatMap((q) => q.pts.map((p) => p[0])), ...about.map((p) => p[0])];
-  const ys = [...series.flatMap((q) => q.pts.map((p) => p[1])), ...about.map((p) => p[1]), ...own.map((p) => p[1])];
+  // (the scale is the patterns': the static's own noise, the averaged patterns' over their
+  // number, lies decades under them and is drawn only where it falls within it)
+  const ys = [...series.flatMap((q) => q.pts.map((p) => p[1])), ...about.map((p) => p[1])];
   if (!xs.length) { say("too few pixels measured"); return; }
   let x0 = Math.min(...xs), x1 = Math.max(...xs);
   const logX = x0 > 0;
@@ -2217,7 +2274,7 @@ function drawNoise() {
   if (!(y1 > y0)) y1 = y0 * 10;
   // the key: each mark and what it is, to the right of the plot
   const key = series.map((q) => ({ color: q.color, mark: "line", text: q.name, value: noiseLine(q.a, q.b) }));
-  if (about.length) key.push({ color: "#9d9da4", mark: "ring", text: "patterns − static" }, { color: "#9d9da4", mark: "dash", text: "static's noise" });
+  if (about.length) key.push({ color: "#9d9da4", mark: "ring", text: "patterns − static" }, { color: "#9d9da4", mark: "dash", text: "static's noise", value: `÷ ${Math.max(bg.taken, 1).toLocaleString()}` });
   ctx.font = "11px ui-monospace, Consolas, monospace";
   const kw = Math.max(...key.map((k) => Math.max(ctx.measureText(k.text).width, k.value ? ctx.measureText(k.value).width : 0))) + 34;
   const pad = { l: 54, r: kw + 20, t: 12, b: 36 };
@@ -2256,7 +2313,9 @@ function drawNoise() {
   ctx.textBaseline = "middle";
   ctx.fillText("variance", 0, 0);
   ctx.restore();
-  // the static background: the patterns about it (open), its own noise (dashed)
+  // the static background: the patterns about it (open), its own noise (dashed), inside the plot
+  ctx.save();
+  ctx.beginPath(); ctx.rect(pad.l, pad.t, W - pad.l - pad.r, H - pad.t - pad.b); ctx.clip();
   if (about.length) {
     ctx.strokeStyle = "#7a7a82";
     for (const [m, v] of about) { ctx.beginPath(); ctx.arc(X(m), Y(v), 2.5, 0, 2 * Math.PI); ctx.stroke(); }
@@ -2284,6 +2343,7 @@ function drawNoise() {
     ctx.stroke();
     for (const [m, v] of q.pts) { ctx.beginPath(); ctx.arc(X(m), Y(v), 2, 0, 2 * Math.PI); ctx.fill(); }
   }
+  ctx.restore();
   ctx.font = "11px ui-monospace, Consolas, monospace";
   const kx = W - kw - 8;
   let ky = pad.t + 4;

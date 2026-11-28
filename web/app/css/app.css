@@ -328,8 +328,6 @@ input.slide:disabled { visibility: hidden; }
 .app[data-tab="simulate"] .map-pane, .app[data-tab="simulate"] .pat-pane, .app[data-tab="simulate"] .split-h { display: none; }
 .app[data-tab="simulate"] .split-v { display: block; }
 .app[data-tab="simulate"] .xtal-pane { display: flex; }
-/* (the Simulate step needs no bar: the bench is the master's, and its own bar says the rest) */
-.app[data-tab="simulate"] .dock-pane > .pane-bar { display: none; }
 .facts-line { color: var(--muted); font: 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* (the crystal's facts are read whole: they wrap) */
 #crystal-facts { white-space: normal; }
@@ -397,8 +395,12 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 
 /* ── the selected pattern: itself, its simulation, the two against each other, and its
    numbers, two by two ── */
-.pats { flex: 1; min-height: 0; display: grid; gap: 1px; background: var(--line); grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); }
-.pats .facts-cell { background: var(--bg); overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; max-height: 100%; }
+/* (each image as large as a quarter of the pane allows in the pattern's own shape, the four
+   packed together in the middle: the captions on the pictures, no bands between them) */
+.pats { flex: 1; min-height: 0; display: grid; gap: 1px; background: var(--bg); grid-template: repeat(2, auto) / repeat(2, auto); place-content: center; container-type: size; }
+.pats > .tile { width: min(calc(50cqw - .5px), calc((50cqh - .5px) * var(--pat-aspect, 1))); aspect-ratio: var(--pat-aspect, 1); box-shadow: 0 0 0 1px var(--line); }
+/* (the numbers take the row the images make, and scroll if they need more) */
+.pats .facts-cell { background: var(--bg); overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; contain: size; box-shadow: 0 0 0 1px var(--line); }
 /* an image tile: the picture filling it, its caption (or a choice of what it shows) in its corner */
 .tile { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
 .tile .well canvas { width: 100%; height: 100%; object-fit: contain; }
@@ -420,10 +422,6 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 .pcv { display: flex; }
 .pcv > .zone { flex: 1; }
 .zone { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
-.zone-bar { flex: none; display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; min-height: 32px; padding: 3px 10px; border-bottom: 1px solid var(--line-soft); }
-.zone-bar .ttl { font-size: 11.5px; font-weight: 600; color: var(--text); letter-spacing: .02em; }
-.zone-bar .meta { font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.zone-foot { flex: none; margin: 0; padding: 6px 10px; border-top: 1px solid var(--line-soft); }
 .pcv figure { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: 0; background: var(--bg); }
 .pcv figcaption { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 3px 8px; color: var(--faint); font: 10.5px var(--mono); border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }
 .pcv figcaption span { overflow: hidden; text-overflow: ellipsis; }
@@ -437,12 +435,13 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 .pcv .every .well canvas { cursor: crosshair; }
 .pcv .every figcaption { justify-content: flex-start; }
 .pcv .every figcaption .slide { margin-left: auto; }
-.pcv figcaption label.check { font: 11px var(--font); color: var(--muted); }
+.pcv .every figcaption #votes-all-cap { color: var(--text); }
+.pcv .every figcaption .axes { margin-left: 10px; }
 .vote-read { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; background: var(--bg); overflow: auto; min-height: 0; }
 .vote-read .readout { margin: 0; font-size: 10.5px; line-height: 1.55; white-space: pre; overflow: hidden; }
 .vote-acts { display: flex; gap: 6px; flex-wrap: wrap; }
-.vote-read .marks { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 2px 6px; margin-top: auto; font-size: 10.5px; color: var(--muted); }
-.vote-read .marks dt { font-family: var(--mono); text-align: center; padding: 0 3px; border-radius: 2px; background: var(--well); }
+.vote-read .marks { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 2px 6px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line-soft); font-size: 10.5px; color: var(--muted); }
+.vote-read .marks dt { font-family: var(--mono); text-align: center; padding: 0 3px; border-radius: 2px; background: #0a0a0b; }
 .votes-empty { display: none; flex: 1; margin: 0; padding: 0 24px; flex-direction: column; justify-content: center; }
 .votes-empty .hint { max-width: 34em; margin: 0 auto 12px; text-align: center; }
 .votes-empty .readout { width: max-content; margin: 0 auto; font-size: 12px; line-height: 1.6; white-space: pre; }
@@ -454,14 +453,35 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 /* a view with nothing in it yet: its hint in the middle */
 .dock-view:has(> [hidden]:first-child) > .hint, .dock-view[data-empty="1"] > .hint { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; border-top: 0; background: transparent; color: var(--muted); padding: 20px; }
 .dock-view[data-empty="1"] > .well { display: none; }
-.dock-view[data-empty="0"] > #master-hint { display: none; }
-/* the background: the static background and the noise map square, the noise curve the rest */
+.dock-view[data-empty="0"] > .hint { display: none; }
+/* the background: the static background and the noise map in the pattern's shape, the noise
+   curve the rest */
 .bg-view { flex: 1; min-height: 0; display: grid; grid-template-columns: min(calc(100cqh * var(--pat-aspect, 1)), 30%) min(calc(100cqh * var(--pat-aspect, 1)), 30%) minmax(0, 1fr); gap: 1px; background: var(--line); }
+.bg-view > .tile:not(.chart-tile) { align-self: center; aspect-ratio: var(--pat-aspect, 1); }
+.bg-view .chart-tile { align-self: stretch; }
 .bg-view .chart-tile .well canvas { image-rendering: auto; object-fit: fill; }
-/* a view's own controls, under the bench's bar */
-.view-bar { flex: none; display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; padding: 4px 8px; border-bottom: 1px solid var(--line-soft); background: var(--bg); }
-.view-bar select { width: auto; max-width: 220px; height: 22px; font-size: 11.5px; padding: 0 20px 0 7px; }
-.dock-view[data-empty="1"] .view-bar > :not(#master-src) { opacity: .4; pointer-events: none; }
+/* a colour bar in a caption: low, the colours, high */
+.cbar { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; font-family: var(--mono); }
+.cbar i { display: block; width: 64px; height: 7px; border-radius: 2px; background: linear-gradient(90deg, #440154, #3b528b, #21918c, #5ec962, #fde725); }
+/* each view's own controls, on the bench's bar after the views: those of the view shown */
+/* (a narrow window: the bar takes a second line rather than cut a control off) */
+.dock-pane > .pane-bar { flex-wrap: wrap; padding-top: 3px; padding-bottom: 3px; }
+.bench-opts { display: none; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-left: 12px; min-width: 0; }
+.dock-pane[data-bench="votes"] .bench-opts[data-for="votes"], .dock-pane[data-bench="plane"] .bench-opts[data-for="plane"], .dock-pane[data-bench="master"] .bench-opts[data-for="master"] { display: inline-flex; }
+.bench-opts .lbl { color: var(--faint); font-size: 11px; margin-left: 4px; }
+.bench-opts .lbl:first-child { margin-left: 0; }
+.bench-opts select { width: auto; max-width: 220px; height: 22px; font-size: 11.5px; padding: 0 20px 0 7px; }
+.bench-opts .check { font-size: 11px; color: var(--muted); margin-left: 4px; }
+/* (nothing to show yet: the view's controls dimmed, but for a master's choice) */
+.bench-opts[data-empty="1"] > :not(#master-src) { opacity: .4; pointer-events: none; }
+.bench-opts .marks { display: inline-flex; align-items: center; gap: 0 5px; margin: 0 0 0 10px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+/* (the marks on a chip of the charts' own black, in either theme) */
+.bench-opts .marks dt { color: #f0f0f2; font-family: var(--mono); padding: 0 3px; border-radius: 2px; background: #0a0a0b; line-height: 15px; }
+.bench-opts .marks dd { margin: 0 8px 0 0; }
+.bench-opts .marks .fit { color: #e8c77e; }
+.bench-opts .marks .pt { color: rgba(200, 200, 206, .55); font-size: 7px; }
+.bench-opts .marks .out { color: rgb(212, 97, 95); font-size: 7px; }
+.bench-opts .marks[hidden] { display: none; }
 
 /* a master on a globe: a square picture in the middle of its well, the axes drawn over it */
 .globe-well canvas.globe-canvas { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; image-rendering: auto; object-fit: fill; cursor: grab; touch-action: none; }
