@@ -1,14 +1,17 @@
-// A dictionary in a few hundred numbers per pattern (after common.wgsl). The simulated patterns
-// of a dictionary lie close to a subspace of far fewer dimensions than they have pixels; its
-// basis W (k rows of p pixels, orthonormal) is learned from the dictionary as it streams by,
-// by Oja's rule, and patterns are then matched by their k coefficients instead of their pixels.
+// A dictionary in fewer numbers per pattern than it has pixels (after common.wgsl). The
+// simulated patterns of a dictionary lie close to a subspace of fewer dimensions than they have
+// pixels; its basis W (k rows of p pixels, orthonormal) is learned from a sample of the
+// dictionary by Oja's rule, and patterns are then matched by their k coefficients.
 //
-//   project      Y = X Wᵀ: the coefficients of n patterns (dictionary entries or experimental)
+//   project      Y = X Wᵀ: the coefficients of n patterns (dictionary entries or experimental);
+//                with W for X, W Wᵀ (k × k), which the host factors to make the rows
+//                orthonormal again
 //   accumulate   Oja's step W ← W + η (Yᵀ X) / n on a batch of dictionary patterns
-//   gram         W Wᵀ (k × k), which the host factors to make the rows orthonormal again
 //   rotate       W ← L⁻¹ W, with L⁻¹ lower triangular from that factor
-//   nearest      per experimental pattern, the dictionary entry whose coefficients have the
-//                largest inner product with its own, folded into a running best
+//   energy       each component's sum of squared coefficients over a set of patterns
+//   nearest      per experimental pattern and slice of the dictionary, the entry whose
+//                coefficients have the largest inner product with its own
+//   nearest_fold the best of the slices, folded into a running best
 
 struct PcaP {
     // rows of X (patterns), pixels per pattern, components
@@ -20,6 +23,7 @@ struct PcaP {
     row0: u32,
     // match: dictionary entries bound
     n_dict: u32,
+    // nearest: entries per slice of the dictionary; nearest_fold: slices
     pad0: u32,
     pad1: u32,
     // accumulate: η / n
@@ -39,59 +43,118 @@ struct PcaP {
 // per experimental pattern: best score (f32 bits), dictionary index
 @group(0) @binding(8) var<storage, read_write> pbest: array<u32>;
 
-// Four patterns against four components per invocation: every pixel of a pattern and of a
-// component is then read once for sixteen products, not once for each (the kernel is bound by
-// memory traffic, not arithmetic).
-@compute @workgroup_size(64)
+// project and accumulate are tiled like nearest (below): 64 by 64 outputs per workgroup, the
+// sum taken 16 terms at a time through workgroup memory, 4 by 4 outputs per invocation.
+
+// Y = X Wᵀ over tiles of 64 rows of X by 64 components (workgroup_id .x, .y), into rows row0 …
+// of py. With W bound for X as well it is W Wᵀ, the Gram matrix the host factors.
+@compute @workgroup_size(256)
 fn project(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
-    let tid = flat_id(wid, lid, pc.grid_x, 64u);
-    let kq = (pc.k + 3u) / 4u;
-    if (tid >= ((pc.n + 3u) / 4u) * kq) { return; }
-    let e0 = (tid / kq) * 4u;
-    let c0 = (tid % kq) * 4u;
-    var xb: array<u32, 4>;
-    var wb: array<u32, 4>;
-    for (var j = 0u; j < 4u; j = j + 1u) {
-        xb[j] = min(e0 + j, pc.n - 1u) * pc.p;
-        wb[j] = min(c0 + j, pc.k - 1u) * pc.p;
-    }
-    var acc: array<vec4<f32>, 4>;
-    for (var j = 0u; j < 4u; j = j + 1u) { acc[j] = vec4<f32>(0.0); }
-    for (var i = 0u; i < pc.p; i = i + 1u) {
-        let wv = vec4<f32>(pw[wb[0] + i], pw[wb[1] + i], pw[wb[2] + i], pw[wb[3] + i]);
-        acc[0] = acc[0] + px[xb[0] + i] * wv;
-        acc[1] = acc[1] + px[xb[1] + i] * wv;
-        acc[2] = acc[2] + px[xb[2] + i] * wv;
-        acc[3] = acc[3] + px[xb[3] + i] * wv;
-    }
-    for (var j = 0u; j < 4u; j = j + 1u) {
-        if (e0 + j >= pc.n) { break; }
+    let e0 = wid.x * 64u;
+    let k0 = wid.y * 64u;
+    let tx = lid % 16u;
+    let ty = lid / 16u;
+    let lr = lid / 4u;
+    let lc = (lid % 4u) * 4u;
+    var acc0 = vec4<f32>(0.0);
+    var acc1 = vec4<f32>(0.0);
+    var acc2 = vec4<f32>(0.0);
+    var acc3 = vec4<f32>(0.0);
+    for (var i0 = 0u; i0 < pc.p; i0 = i0 + 16u) {
         for (var m = 0u; m < 4u; m = m + 1u) {
-            if (c0 + m < pc.k) { py[(pc.row0 + e0 + j) * pc.k + c0 + m] = acc[j][m]; }
+            let i = i0 + lc + m;
+            var va = 0.0;
+            var vb = 0.0;
+            if (i < pc.p) {
+                if (e0 + lr < pc.n) { va = px[(e0 + lr) * pc.p + i]; }
+                if (k0 + lr < pc.k) { vb = pw[(k0 + lr) * pc.p + i]; }
+            }
+            ta[(lc + m) * 64u + lr] = va;
+            tb[(lc + m) * 64u + lr] = vb;
         }
+        workgroupBarrier();
+        for (var kk = 0u; kk < 16u; kk = kk + 1u) {
+            let ab = kk * 64u + ty * 4u;
+            let bb = kk * 64u + tx * 4u;
+            let b = vec4<f32>(tb[bb], tb[bb + 1u], tb[bb + 2u], tb[bb + 3u]);
+            acc0 = acc0 + ta[ab] * b;
+            acc1 = acc1 + ta[ab + 1u] * b;
+            acc2 = acc2 + ta[ab + 2u] * b;
+            acc3 = acc3 + ta[ab + 3u] * b;
+        }
+        workgroupBarrier();
     }
+    let c = k0 + tx * 4u;
+    store4(e0 + ty * 4u, c, acc0);
+    store4(e0 + ty * 4u + 1u, c, acc1);
+    store4(e0 + ty * 4u + 2u, c, acc2);
+    store4(e0 + ty * 4u + 3u, c, acc3);
 }
 
-@compute @workgroup_size(64)
+// row e of the output, components c … c + 3 (those that exist)
+fn store4(e: u32, c: u32, v: vec4<f32>) {
+    if (e >= pc.n) { return; }
+    let o = (pc.row0 + e) * pc.k + c;
+    if (c < pc.k) { py[o] = v.x; }
+    if (c + 1u < pc.k) { py[o + 1u] = v.y; }
+    if (c + 2u < pc.k) { py[o + 2u] = v.z; }
+    if (c + 3u < pc.k) { py[o + 3u] = v.w; }
+}
+
+// Oja's step W ← W + η Yᵀ X over tiles of 64 components by 64 pixels (workgroup_id .x, .y),
+// the sum over the n patterns 16 at a time.
+@compute @workgroup_size(256)
 fn accumulate(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
-    let tid = flat_id(wid, lid, pc.grid_x, 64u);
-    if (tid >= pc.k * pc.p) { return; }
-    let c = tid / pc.p;
-    let pix = tid % pc.p;
-    var acc = 0.0;
-    for (var i = 0u; i < pc.n; i = i + 1u) { acc = acc + py_in[i * pc.k + c] * px[i * pc.p + pix]; }
-    pw_out[tid] = pw[tid] + pc.eta.x * acc;
+    let c0 = wid.x * 64u;
+    let q0 = wid.y * 64u;
+    let tx = lid % 16u;
+    let ty = lid / 16u;
+    // the tile loads: pattern lid / 16 of the block, columns 4 (lid % 16) …, contiguous
+    let li = lid / 16u;
+    let lj = (lid % 16u) * 4u;
+    var acc0 = vec4<f32>(0.0);
+    var acc1 = vec4<f32>(0.0);
+    var acc2 = vec4<f32>(0.0);
+    var acc3 = vec4<f32>(0.0);
+    for (var i0 = 0u; i0 < pc.n; i0 = i0 + 16u) {
+        let i = i0 + li;
+        for (var m = 0u; m < 4u; m = m + 1u) {
+            var va = 0.0;
+            var vb = 0.0;
+            if (i < pc.n) {
+                if (c0 + lj + m < pc.k) { va = py_in[i * pc.k + c0 + lj + m]; }
+                if (q0 + lj + m < pc.p) { vb = px[i * pc.p + q0 + lj + m]; }
+            }
+            ta[li * 64u + lj + m] = va;
+            tb[li * 64u + lj + m] = vb;
+        }
+        workgroupBarrier();
+        for (var kk = 0u; kk < 16u; kk = kk + 1u) {
+            let ab = kk * 64u + ty * 4u;
+            let bb = kk * 64u + tx * 4u;
+            let b = vec4<f32>(tb[bb], tb[bb + 1u], tb[bb + 2u], tb[bb + 3u]);
+            acc0 = acc0 + ta[ab] * b;
+            acc1 = acc1 + ta[ab + 1u] * b;
+            acc2 = acc2 + ta[ab + 2u] * b;
+            acc3 = acc3 + ta[ab + 3u] * b;
+        }
+        workgroupBarrier();
+    }
+    let q = q0 + tx * 4u;
+    step4(c0 + ty * 4u, q, acc0);
+    step4(c0 + ty * 4u + 1u, q, acc1);
+    step4(c0 + ty * 4u + 2u, q, acc2);
+    step4(c0 + ty * 4u + 3u, q, acc3);
 }
 
-@compute @workgroup_size(64)
-fn gram(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
-    let tid = flat_id(wid, lid, pc.grid_x, 64u);
-    if (tid >= pc.k * pc.k) { return; }
-    let a = (tid / pc.k) * pc.p;
-    let b = (tid % pc.k) * pc.p;
-    var acc = 0.0;
-    for (var i = 0u; i < pc.p; i = i + 1u) { acc = acc + pw[a + i] * pw[b + i]; }
-    pgram[tid] = acc;
+// component c, pixels q … q + 3 (those that exist): W + η (Yᵀ X)
+fn step4(c: u32, q: u32, v: vec4<f32>) {
+    if (c >= pc.k) { return; }
+    let o = c * pc.p + q;
+    if (q < pc.p) { pw_out[o] = pw[o] + pc.eta.x * v.x; }
+    if (q + 1u < pc.p) { pw_out[o + 1u] = pw[o + 1u] + pc.eta.x * v.y; }
+    if (q + 2u < pc.p) { pw_out[o + 2u] = pw[o + 2u] + pc.eta.x * v.z; }
+    if (q + 3u < pc.p) { pw_out[o + 3u] = pw[o + 3u] + pc.eta.x * v.w; }
 }
 
 @compute @workgroup_size(64)
@@ -105,64 +168,143 @@ fn rotate(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index
     pw_out[tid] = acc;
 }
 
-var<workgroup> pred: array<f32, 2048>;
-var<workgroup> predi: array<u32, 2048>;
+// Each component's squared coefficients over the n rows of py_in, added to its sum in pgram.
+@compute @workgroup_size(64)
+fn energy(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let c = flat_id(wid, lid, pc.grid_x, 64u);
+    if (c >= pc.k) { return; }
+    var acc = 0.0;
+    for (var i = 0u; i < pc.n; i = i + 1u) {
+        let v = py_in[i * pc.k + c];
+        acc = acc + v * v;
+    }
+    pgram[c] = pgram[c] + acc;
+}
 
-// Eight experimental patterns per workgroup: each invocation walks its share of the dictionary
-// once and scores all eight against every entry it reads.
+// nearest: tiles of 64 experimental patterns by 64 dictionary entries, the components taken 16
+// at a time through workgroup memory (each coefficient read from the buffers once per tile,
+// not once per pair); an invocation holds 4 patterns by 4 entries. A workgroup walks one slice
+// of the dictionary (workgroup_id.y) and leaves each pattern's best entry in it for
+// nearest_fold, so a batch of a few hundred patterns still spreads over the whole device.
+var<workgroup> ta: array<f32, 1024>;
+var<workgroup> tb: array<f32, 1024>;
+var<workgroup> tbi: array<u32, 1024>;
+
+// per (slice, experimental pattern): best inner product (f32 bits), dictionary index
+@group(0) @binding(9) var<storage, read_write> ppart: array<u32>;
+@group(0) @binding(10) var<storage, read> ppart_in: array<u32>;
+
+fn better(v: f32, i: u32, bv: f32, bi: u32) -> bool {
+    return v > bv || (v == bv && i < bi);
+}
+
+// entries d … d + 3 (those below hi) into a running best
+fn take4(bv: ptr<function, f32>, bi: ptr<function, u32>, a: vec4<f32>, d: u32, hi: u32) {
+    if (d < hi && a.x > *bv) { *bv = a.x; *bi = d; }
+    if (d + 1u < hi && a.y > *bv) { *bv = a.y; *bi = d + 1u; }
+    if (d + 2u < hi && a.z > *bv) { *bv = a.z; *bi = d + 2u; }
+    if (d + 3u < hi && a.w > *bv) { *bv = a.w; *bi = d + 3u; }
+}
+
 @compute @workgroup_size(256)
 fn nearest(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
-    let e0 = (wid.y * pc.grid_x + wid.x) * 8u;
-    var yb: array<u32, 8>;
-    var bv: array<f32, 8>;
-    var bi: array<u32, 8>;
-    for (var j = 0u; j < 8u; j = j + 1u) {
-        yb[j] = min(e0 + j, pc.n - 1u) * pc.k;
-        bv[j] = -3.4e38;
-        bi[j] = 0u;
-    }
-    if (e0 < pc.n) {
-        for (var d = lid; d < pc.n_dict; d = d + 256u) {
-            let db = d * pc.k;
-            var a0 = vec4<f32>(0.0);
-            var a1 = vec4<f32>(0.0);
-            for (var c = 0u; c < pc.k; c = c + 1u) {
-                let w = px[db + c];
-                a0 = a0 + w * vec4<f32>(py_in[yb[0] + c], py_in[yb[1] + c], py_in[yb[2] + c], py_in[yb[3] + c]);
-                a1 = a1 + w * vec4<f32>(py_in[yb[4] + c], py_in[yb[5] + c], py_in[yb[6] + c], py_in[yb[7] + c]);
-            }
-            for (var j = 0u; j < 4u; j = j + 1u) {
-                if (a0[j] > bv[j]) {
-                    bv[j] = a0[j];
-                    bi[j] = d;
+    // pc.pad0: entries per slice (a multiple of 64)
+    let p0 = wid.x * 64u;
+    let d_lo = wid.y * pc.pad0;
+    let d_hi = min(d_lo + pc.pad0, pc.n_dict);
+    let tx = lid % 16u;
+    let ty = lid / 16u;
+    // the tile loads: row lid / 4 of the tile, components 4 (lid % 4) … of the block
+    let lr = lid / 4u;
+    let lc = (lid % 4u) * 4u;
+    var bv0 = -3.4e38;
+    var bv1 = -3.4e38;
+    var bv2 = -3.4e38;
+    var bv3 = -3.4e38;
+    var bi0 = 0u;
+    var bi1 = 0u;
+    var bi2 = 0u;
+    var bi3 = 0u;
+    for (var d0 = d_lo; d0 < d_hi; d0 = d0 + 64u) {
+        var acc0 = vec4<f32>(0.0);
+        var acc1 = vec4<f32>(0.0);
+        var acc2 = vec4<f32>(0.0);
+        var acc3 = vec4<f32>(0.0);
+        for (var c0 = 0u; c0 < pc.k; c0 = c0 + 16u) {
+            let pa = p0 + lr;
+            let db = d0 + lr;
+            for (var m = 0u; m < 4u; m = m + 1u) {
+                let c = c0 + lc + m;
+                var va = 0.0;
+                var vb = 0.0;
+                if (c < pc.k) {
+                    if (pa < pc.n) { va = py_in[pa * pc.k + c]; }
+                    if (db < d_hi) { vb = px[db * pc.k + c]; }
                 }
-                if (a1[j] > bv[j + 4u]) {
-                    bv[j + 4u] = a1[j];
-                    bi[j + 4u] = d;
-                }
+                ta[(lc + m) * 64u + lr] = va;
+                tb[(lc + m) * 64u + lr] = vb;
             }
+            workgroupBarrier();
+            for (var kk = 0u; kk < 16u; kk = kk + 1u) {
+                let ab = kk * 64u + ty * 4u;
+                let bb = kk * 64u + tx * 4u;
+                let b = vec4<f32>(tb[bb], tb[bb + 1u], tb[bb + 2u], tb[bb + 3u]);
+                acc0 = acc0 + ta[ab] * b;
+                acc1 = acc1 + ta[ab + 1u] * b;
+                acc2 = acc2 + ta[ab + 2u] * b;
+                acc3 = acc3 + ta[ab + 3u] * b;
+            }
+            workgroupBarrier();
         }
+        let d = d0 + tx * 4u;
+        take4(&bv0, &bi0, acc0, d, d_hi);
+        take4(&bv1, &bi1, acc1, d, d_hi);
+        take4(&bv2, &bi2, acc2, d, d_hi);
+        take4(&bv3, &bi3, acc3, d, d_hi);
     }
-    for (var j = 0u; j < 8u; j = j + 1u) {
-        pred[j * 256u + lid] = bv[j];
-        predi[j * 256u + lid] = bi[j];
-    }
+    // the 16 invocations that share a pattern: their bests side by side, then the best of them
+    tb[(ty * 4u) * 16u + tx] = bv0;
+    tb[(ty * 4u + 1u) * 16u + tx] = bv1;
+    tb[(ty * 4u + 2u) * 16u + tx] = bv2;
+    tb[(ty * 4u + 3u) * 16u + tx] = bv3;
+    tbi[(ty * 4u) * 16u + tx] = bi0;
+    tbi[(ty * 4u + 1u) * 16u + tx] = bi1;
+    tbi[(ty * 4u + 2u) * 16u + tx] = bi2;
+    tbi[(ty * 4u + 3u) * 16u + tx] = bi3;
     workgroupBarrier();
-    for (var off = 128u; off > 0u; off = off >> 1u) {
-        if (lid < off) {
-            for (var j = 0u; j < 8u; j = j + 1u) {
-                let a = j * 256u + lid;
-                let o = a + off;
-                if (pred[o] > pred[a] || (pred[o] == pred[a] && predi[o] < predi[a])) {
-                    pred[a] = pred[o];
-                    predi[a] = predi[o];
-                }
+    if (lid < 64u && p0 + lid < pc.n) {
+        var v = tb[lid * 16u];
+        var i = tbi[lid * 16u];
+        for (var t = 1u; t < 16u; t = t + 1u) {
+            if (better(tb[lid * 16u + t], tbi[lid * 16u + t], v, i)) {
+                v = tb[lid * 16u + t];
+                i = tbi[lid * 16u + t];
             }
         }
-        workgroupBarrier();
+        let o = (wid.y * pc.n + p0 + lid) * 2u;
+        ppart[o] = bitcast<u32>(v);
+        ppart[o + 1u] = i;
     }
-    if (lid < 8u && e0 + lid < pc.n && pred[lid * 256u] > bitcast<f32>(pbest[(e0 + lid) * 2u])) {
-        pbest[(e0 + lid) * 2u] = bitcast<u32>(pred[lid * 256u]);
-        pbest[(e0 + lid) * 2u + 1u] = pc.row0 + predi[lid * 256u];
+}
+
+// per experimental pattern: the best of the slices' bests, folded into the running best (the
+// entries' indices from row0)
+@compute @workgroup_size(64)
+fn nearest_fold(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let e = flat_id(wid, lid, pc.grid_x, 64u);
+    if (e >= pc.n) { return; }
+    var v = bitcast<f32>(ppart_in[e * 2u]);
+    var i = ppart_in[e * 2u + 1u];
+    // pc.pad1: slices
+    for (var s = 1u; s < pc.pad1; s = s + 1u) {
+        let o = (s * pc.n + e) * 2u;
+        if (better(bitcast<f32>(ppart_in[o]), ppart_in[o + 1u], v, i)) {
+            v = bitcast<f32>(ppart_in[o]);
+            i = ppart_in[o + 1u];
+        }
+    }
+    if (v > bitcast<f32>(pbest[e * 2u])) {
+        pbest[e * 2u] = bitcast<u32>(v);
+        pbest[e * 2u + 1u] = pc.row0 + i;
     }
 }

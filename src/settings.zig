@@ -407,11 +407,21 @@ pub const Settings = struct {
     ///   dictionary  inner products with the simulated patterns of a grid of orientations,
     ///               pixel by pixel, simulated for the source point at the map's centre
     ///   pca         the same dictionary kept as its leading components (learned by Oja's rule
-    ///               as the dictionary is simulated once) and matched in those
+    ///               from a sample of it) and matched in those: the dictionary is simulated
+    ///               once, and a comparison costs a component, not a pixel
     method: Method = .spherical,
-    /// Dictionary: orientations sampled on a cubochoric grid of this many points per half edge
-    /// (the mean spacing is about 45° / dict_grid for cubic crystals' zone).
-    dict_grid: u32 = 30,
+    /// Dictionary: orientations sampled on a cubochoric grid of this many points per half edge.
+    /// Neighbours are about 120° / dict_grid apart (3° at 40; the cube's map onto rotations
+    /// stretches it by up to half again in places).
+    dict_grid: u32 = 50,
+    /// Each dictionary entry as the average of the simulations over its cell of the grid (its
+    /// orientation and those a third of a step from it along each cubochoric axis and their
+    /// combinations, 27 in all) rather than at its orientation alone. A pattern's orientation
+    /// lies anywhere in the cell; the average is the template that correlates best with it on the
+    /// whole. On the nickel scan with read noise of 14 levels added (CLAHE on, grid 40) the best
+    /// entry found the orientation within 3° for 84 % of the patterns where entries at their
+    /// orientation alone found it for 76 %, and the averages need a third of the components.
+    dict_cell_average: bool = true,
     /// Patterns read and indexed per step.
     batch: u32 = 256,
 
@@ -443,9 +453,13 @@ pub const Settings = struct {
     /// What the sweeps before the last search with (`same`: as the last does, `method`). A
     /// cheap search first and the spherical correlation for what it leaves is the usual mix.
     sweep_method: SweepMethod = .same,
-    /// Components kept of a dictionary for `pca`, and passes of Oja's rule over the dictionary
-    /// to learn them.
-    pca_components: u32 = 256,
+    /// Components kept of a dictionary for `pca`. 0: as many as hold 98 % of the dictionary's
+    /// variance, of at most 1024 learned (fewer when the device's largest buffer cannot hold
+    /// that many for every entry). Each entry is a unit pattern, so the share its components
+    /// keep is the share of its pattern; a match lost in what is left is lost to noise first.
+    pca_components: u32 = 0,
+    /// Passes of Oja's rule over the sample of the dictionary the components are learned from
+    /// (8192 entries, or 8 per component when more).
     pca_epochs: u32 = 2,
     /// A match is accepted, and its pattern left out of later sweeps, when its normalized mutual
     /// information with its simulation is at least `accept_nmi`: an absolute threshold, the
@@ -513,7 +527,7 @@ pub const Settings = struct {
         if (self.tile_mb < 8 or self.tile_mb > 8192 or self.refine_pixels < 8 or self.refine_pixels > 65536) return error.BadSetting;
         if (self.dict_grid < 2 or self.dict_grid > 200) return error.BadSetting;
         if (self.sweeps < 1 or self.sweeps > 6) return error.BadSetting;
-        if (self.pca_components < 4 or self.pca_components > 1024 or self.pca_epochs < 1 or self.pca_epochs > 16) return error.BadSetting;
+        if ((self.pca_components != 0 and (self.pca_components < 4 or self.pca_components > 2048)) or self.pca_epochs < 1 or self.pca_epochs > 16) return error.BadSetting;
         if (self.sweep_bandwidth < 8 or self.sweep_bandwidth > 256 or self.sweep_dict_grid < 2 or self.sweep_dict_grid > 200) return error.BadSetting;
         if (self.nlpar_radius < 1 or self.nlpar_iterations < 1 or self.nlpar_radius * self.nlpar_iterations > 8 or !(self.nlpar_lambda > 0)) return error.BadSetting;
         if (@abs(self.scan_x_sign) != 1 or @abs(self.scan_y_sign) != 1) return error.BadSetting;

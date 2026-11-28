@@ -496,7 +496,7 @@ try {
       noKeySection: ![...document.querySelectorAll(".sub > summary")].some((s) => s.textContent.trim() === "IPF key"), method: window.ze.settings.method };`);
   check("the menus and the method's parameters are where they belong",
     ui.order[0] === "file-menu" && ui.order[1] === "brand" && ui.bars && ui.inMore && ui.moreHidden
-    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid" && ui.methods.pca === "method,dict_grid,pca_components,pca_epochs"
+    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_cell_average" && ui.methods.pca === "method,dict_grid,dict_cell_average,pca_components,pca_epochs"
     && ui.sweepsInAdvanced && ui.noSweepsSection && ui.noKeySection && ui.method === "spherical", JSON.stringify(ui));
   // another colouring from the Index tab: the map and its key follow it
   const keyed = await evaluate(`

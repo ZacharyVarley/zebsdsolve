@@ -6,9 +6,10 @@
 const firstMethod = (s) => (s.sweep_method === "same" ? s.method : s.sweep_method);
 // hints a field and its duplicate (under the method, and among the sweeps) share
 const BANDWIDTH = "Harmonic bandwidth of the spherical correlation when indexing (the pattern-centre vote has its own, under Geometry). The orientation grid has the next power of two ≥ 2L − 1 points per 360° (64 up to L = 32, 128 up to 64, 256 up to 128), and the cost follows its cube.";
-const GRID = "Cubochoric grid points per half edge; the orientations in the phase's fundamental zone are kept. The mean spacing is about 45° / grid for cubic crystals.";
-const COMPONENTS = "Components kept of a dictionary. More find more patterns and cost more per comparison: on the nickel scan 128 of a grid of 40 find 94 %, 256 find 97 %.";
-const EPOCHS = "Passes of Oja's rule over the dictionary to learn its components. One is nearly enough.";
+const GRID = "Cubochoric grid points per half edge; the orientations in the phase's fundamental zone are kept. Neighbours are about 120° / grid apart (3° at 40, 2.4° at 50).";
+const CELLS = "Each dictionary entry the average of the simulations over its cell of the grid: its orientation and 26 about it, a third of a step apart along each cubochoric axis. A pattern's orientation lies anywhere in the cell, and the average correlates best with it on the whole; it also needs fewer components. Off: each entry at its orientation alone.";
+const COMPONENTS = "Components of the dictionary matched in. 0: as many as hold 98 % of its variance, of at most 1024 learned (fewer when the GPU cannot hold that many for every entry). Too few lose matches to noise first: on the nickel scan with read noise added, 256 of a grid of 50 found 47 % within 3°, the 1024 that hold 97 % found 91 %.";
+const EPOCHS = "Passes of Oja's rule over the sample of the dictionary its components are learned from: 8192 entries, or 8 per component when more.";
 
 export const FIELDS = {
   // (`when` and `of` are given the settings and the scan open, or null)
@@ -139,10 +140,11 @@ export const FIELDS = {
   ],
   // the method and, under it, its own parameters alone (`of`: shown only where it applies)
   index: [
-    { key: "method", label: "method", type: "enum", options: [["spherical", "spherical"], ["dictionary", "dictionary"], ["pca", "dictionary PCA"]], hint: "How each orientation is first found (the last sweep's method, when there are several). Spherical: harmonic cross-correlation over all orientations, each pattern from the point of the sample the beam stood on. Dictionary: inner products, pixel by pixel, with simulated patterns of a grid of orientations, simulated for the map's centre. Dictionary components: the same dictionary simulated once and kept as its leading components (learned by Oja's rule), matched in those." },
+    { key: "method", label: "method", type: "enum", options: [["spherical", "spherical"], ["dictionary", "dictionary"], ["pca", "dictionary PCA"]], hint: "How each orientation is first found (the last sweep's method, when there are several). Spherical: harmonic cross-correlation over all orientations, each pattern from the point of the sample the beam stood on. Dictionary: inner products, pixel by pixel, with simulated patterns of a grid of orientations, simulated for the map's centre. Dictionary PCA: the same dictionary simulated once and kept as its leading components (learned by Oja's rule from a sample of it), matched in those." },
     { key: "bandwidth", label: "bandwidth", type: "int", min: 8, max: 256, of: (s) => s.method === "spherical", hint: BANDWIDTH },
     { key: "dict_grid", label: "grid", type: "int", min: 2, max: 200, of: (s) => s.method !== "spherical", hint: GRID },
-    { key: "pca_components", label: "components", type: "int", min: 4, max: 1024, of: (s) => s.method === "pca", hint: COMPONENTS },
+    { key: "dict_cell_average", label: "cell average", type: "bool", of: (s) => s.method !== "spherical", hint: CELLS },
+    { key: "pca_components", label: "components", type: "int", min: 0, max: 2048, of: (s) => s.method === "pca", hint: COMPONENTS },
     { key: "pca_epochs", label: "Oja passes", type: "int", min: 1, max: 16, of: (s) => s.method === "pca", hint: EPOCHS },
   ],
   refine: [
@@ -166,7 +168,8 @@ export const FIELDS = {
     { key: "sweep_dict_grid", label: "first grid", type: "int", min: 2, max: 200, of: (s) => s.sweeps > 1 && firstMethod(s) !== "spherical", hint: "The first sweep's dictionary grid. The sweeps between it and the last are spaced by equal ratios." },
     { key: "bandwidth", label: "last L", type: "int", min: 8, max: 256, of: (s) => s.sweeps > 2 && firstMethod(s) === "spherical" && s.method !== "spherical", hint: "The bandwidth the sweeps between the first and the last are spaced toward (the last searches by the method above)." },
     { key: "dict_grid", label: "last grid", type: "int", min: 2, max: 200, of: (s) => s.sweeps > 2 && firstMethod(s) !== "spherical" && s.method === "spherical", hint: "The dictionary grid the sweeps between the first and the last are spaced toward (the last searches by the method above)." },
-    { key: "pca_components", label: "components", type: "int", min: 4, max: 1024, of: (s) => s.sweeps > 1 && firstMethod(s) === "pca" && s.method !== "pca", hint: COMPONENTS },
+    { key: "dict_cell_average", label: "cell average", type: "bool", of: (s) => s.sweeps > 1 && firstMethod(s) !== "spherical" && s.method === "spherical", hint: CELLS },
+    { key: "pca_components", label: "components", type: "int", min: 0, max: 2048, of: (s) => s.sweeps > 1 && firstMethod(s) === "pca" && s.method !== "pca", hint: COMPONENTS },
     { key: "pca_epochs", label: "Oja passes", type: "int", min: 1, max: 16, of: (s) => s.sweeps > 1 && firstMethod(s) === "pca" && s.method !== "pca", hint: EPOCHS },
   ],
   indexmore: [

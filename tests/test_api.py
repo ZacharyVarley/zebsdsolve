@@ -231,7 +231,16 @@ def main():
           f"median {np.median(disp):.3f}°, within 1°: {100 * (disp < 1).mean():.0f} %; {learned[0] if learned else ''}")
     rp2 = s.index()
     check("the components are learned once", not any("components" in e["text"] for e in s.events() if e["kind"] == "log") and np.allclose(rp2["quaternions"], rp["quaternions"], atol=1e-5))
-    s.configure(method="spherical")
+    # as many components as hold 98 % of the dictionary's variance, at most 1024; learned from a
+    # sample of 8192 of its entries
+    held = [float(v) for v in __import__("re").findall(r"components: (\d+) hold ([\d.]+) %", learned[0])[0]] if learned else [0, 0]
+    check("the components kept are those that hold the dictionary", 16 <= held[0] <= 1024 and (held[1] >= 98 or held[0] == 1024) and "from 8192 of" in learned[0], learned[0] if learned else "")
+    # entries at their orientations alone (not their cells' averages) index too
+    s.configure(dict_cell_average=False)
+    rq = s.index()
+    disq = np.degrees(s.disorientation(rq["quaternions"].reshape(-1, 4), q_true))
+    check("a dictionary of entries at their orientations alone recovers them", np.median(disq) < 0.2 and (disq < 1).mean() > 0.9, f"median {np.median(disq):.3f}°, within 1°: {100 * (disq < 1).mean():.0f} %")
+    s.configure(method="spherical", dict_cell_average=True)
 
     # the static background as the patterns' own average: random orientations average flat
     s.configure(static_background="average")
@@ -995,6 +1004,26 @@ def main():
     w.close()
     check("the noise's weights take more of a dim scan", accepted[True] > accepted[False] + 0.05 and lit.max() > 1.2 and lit.min() < 0.6 and none_under_clahe,
           f"read noise added: {nzw['a']:.4f} × mean + {nzw['b']:.1f}; accepted {100 * accepted[False]:.1f} % unweighted, {100 * accepted[True]:.1f} % weighed (weights {lit.min():.2f} … {lit.max():.2f})")
+
+    # the dictionary's components against the spherical correlation on the nickel scan with read
+    # noise of 14 levels added (CLAHE on): as many components as hold the dictionary, each entry
+    # its cell's average, find what the correlation finds; 256 components, or entries at their
+    # orientations alone, lose matches to the noise
+    noisy = np.stack([s.pattern(c, processed=False) for c in range(4125)])
+    noisy = (noisy + np.random.default_rng(14).normal(0, 14, noisy.shape)).astype(np.float32)
+    w = ze.Solver()
+    w.add_phase(NI)
+    w.set_patterns(noisy.reshape(55, 75, 60, 60))
+    w.set_geometry(pc=g["pc"], sample_tilt_deg=g["sample_tilt_deg"], detector_tilt_deg=g["detector_tilt_deg"], px_um=0)
+    w.configure(clahe=True)
+    within = {}
+    for label, cfg in [("spherical", dict(method="spherical")), ("pca", dict(method="pca")), ("256", dict(method="pca", pca_components=256)), ("point", dict(method="pca", pca_components=0, dict_cell_average=False))]:
+        w.configure(**cfg)
+        dn = np.degrees(w.disorientation(w.index()["quaternions"].reshape(-1, 4), q_ref))
+        within[label] = float((dn < 1).mean())
+    w.close()
+    check("the dictionary's components find under noise what the correlation finds", within["pca"] > within["spherical"] - 0.02 and within["256"] < within["pca"] - 0.2 and within["point"] < within["pca"] - 0.02,
+          "within 1° of kikuchipy's: " + ", ".join(f"{k} {100 * v:.1f} %" for k, v in within.items()))
 
     # a region of interest, then the fits from a wrong pattern centre
     s.configure(roi_x=10, roi_y=5, roi_w=20, roi_h=8)

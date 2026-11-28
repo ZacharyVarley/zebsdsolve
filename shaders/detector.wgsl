@@ -8,6 +8,7 @@
 //
 //   project       simulated patterns
 //   project_dict  simulated patterns of dictionary orientations at one detector position
+//   project_cell  the same, each the average over its cell of the grid
 //   seed          items with the orientations a search found (spherical peaks or dictionary hits)
 //   decoy         items with random orientations, for what mutual information chance gives
 //   sums          per item, the sums from which the host (plane fit) and refine_step build the
@@ -23,7 +24,6 @@
 //                 record, stamped with its batch's number
 //   nmi           normalized mutual information between each item's pattern and simulation
 //   sim_norm      zero mean and unit norm of simulated patterns under the mask
-//   dict_score    best dictionary entry per pattern, by inner product
 //
 // Experimental patterns arrive already zero-mean and unit-norm under the mask (prep.wgsl) and
 // zero outside it, so NCC = Σ (I − Ī) b / |I − Ī|.
@@ -85,9 +85,6 @@ struct DetP {
 @group(0) @binding(9) var<storage, read_write> state: array<f32>;
 @group(0) @binding(10) var<storage, read_write> poses_rw: array<vec4<f32>>;
 @group(0) @binding(11) var<storage, read_write> score: array<f32>;
-@group(0) @binding(12) var<storage, read> sims_in: array<f32>;
-// per pattern: bitcast best inner product, entry index
-@group(0) @binding(13) var<storage, read_write> dict_best: array<u32>;
 @group(0) @binding(14) var<storage, read> state_in: array<f32>;
 @group(0) @binding(15) var<storage, read> score_in: array<f32>;
 // per item: orientation (w, x, y, z), NCC, NMI, the last improving step, the batch's stamp
@@ -99,6 +96,9 @@ struct DetP {
 @group(0) @binding(19) var<storage, read> dict_q: array<vec4<f32>>;
 @group(0) @binding(20) var<storage, read> dict_hit: array<u32>;
 @group(0) @binding(21) var<storage, read> mgrad: array<vec4<f32>>;
+// per dictionary entry: its orientation's change over a third of a grid step along each
+// cubochoric axis (project_cell)
+@group(0) @binding(22) var<storage, read> dict_cell: array<vec4<f32>>;
 
 fn in_mask(row: f32, col: f32) -> bool {
     let dr = row - dp.mask.x;
@@ -313,6 +313,38 @@ fn project_dict(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
     let col = pix % dp.pat_w;
     let u = dp.c0.xyz * f32(row) + dp.c1.xyz * f32(col) + dp.t0.xyz;
     sims[tid] = master_at(qrot(dict_q[dp.dict0 + tid / hw], normalize(u)), level_of(row, col));
+}
+
+// A dictionary entry as the average of its grid cell: the simulations at 27 orientations, the
+// entry's own and those a third of a grid step from it along each cubochoric axis and their
+// combinations (q + Σ s_a J_a with s_a ∈ {−1, 0, 1}, J_a the step's third along axis a). A
+// pattern's true orientation lies anywhere in the cell; the average is the template that
+// correlates best with it on the whole.
+@compute @workgroup_size(256)
+fn project_cell(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let tid = flat_id(wid, lid, dp.grid_x, 256u);
+    let hw = dp.pat_h * dp.pat_w;
+    if (tid >= dp.n_items * hw) { return; }
+    let pix = tid % hw;
+    let row = pix / dp.pat_w;
+    let col = pix % dp.pat_w;
+    let u = normalize(dp.c0.xyz * f32(row) + dp.c1.xyz * f32(col) + dp.t0.xyz);
+    let l = level_of(row, col);
+    let e = dp.dict0 + tid / hw;
+    let q = dict_q[e];
+    let j0 = dict_cell[e * 3u];
+    let j1 = dict_cell[e * 3u + 1u];
+    let j2 = dict_cell[e * 3u + 2u];
+    var acc = 0.0;
+    for (var a = -1; a <= 1; a = a + 1) {
+        for (var b = -1; b <= 1; b = b + 1) {
+            let qab = q + f32(a) * j0 + f32(b) * j1;
+            acc = acc + master_at(qrot(normalize(qab - j2), u), l);
+            acc = acc + master_at(qrot(normalize(qab), u), l);
+            acc = acc + master_at(qrot(normalize(qab + j2), u), l);
+        }
+    }
+    sims[tid] = acc * (1.0 / 27.0);
 }
 
 @compute @workgroup_size(64)
@@ -742,42 +774,6 @@ fn sim_norm(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_ind
 }
 
 var<workgroup> red: array<vec2<f32>, 256>;
-var<workgroup> redi: array<u32, 256>;
-
-@compute @workgroup_size(256)
-fn dict_score(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
-    let e = wid.y * dp.grid_x + wid.x;
-    let hw = dp.pat_h * dp.pat_w;
-    var bv = -3.4e38;
-    var bi = 0u;
-    if (e < dp.n_exp) {
-        for (var d = lid; d < dp.n_dict; d = d + 256u) {
-            var acc = 0.0;
-            for (var i = 0u; i < hw; i = i + 1u) { acc = acc + pats[e * hw + i] * sims_in[d * hw + i]; }
-            if (acc > bv) {
-                bv = acc;
-                bi = d;
-            }
-        }
-    }
-    red[lid] = vec2<f32>(bv, 0.0);
-    redi[lid] = bi;
-    workgroupBarrier();
-    for (var off = 128u; off > 0u; off = off >> 1u) {
-        if (lid < off) {
-            let o = lid + off;
-            if (red[o].x > red[lid].x || (red[o].x == red[lid].x && redi[o] < redi[lid])) {
-                red[lid] = red[o];
-                redi[lid] = redi[o];
-            }
-        }
-        workgroupBarrier();
-    }
-    if (lid == 0u && e < dp.n_exp && red[0].x > bitcast<f32>(dict_best[e * 2u])) {
-        dict_best[e * 2u] = bitcast<u32>(red[0].x);
-        dict_best[e * 2u + 1u] = dp.dict0 + redi[0];
-    }
-}
 
 var<workgroup> hist: array<atomic<u32>, 1024>;
 var<workgroup> lim: array<vec4<f32>, 256>;

@@ -300,25 +300,19 @@ pub const Detector = struct {
     }
 
     /// Record: simulate dictionary entries [dict0, dict0 + n) of `dict_q` at detector position
-    /// `t` into `sims`, zero-mean and unit-norm under the mask.
-    pub fn dictSims(self: *Detector, m: MasterGpu, fr: Frame, t: [3]f32, dict_q: Buf, n: u32, dict0: u32) void {
+    /// `t` into `sims`, zero-mean and unit-norm under the mask: each the average over its cell
+    /// of the grid when `cell` (per entry, the orientation's change over a third of a step along
+    /// each cubochoric axis) is given, else at its orientation alone.
+    pub fn dictSims(self: *Detector, m: MasterGpu, fr: Frame, t: [3]f32, dict_q: Buf, cell: ?Buf, n: u32, dict0: u32) void {
         const hw: u64 = @as(u64, fr.pat_h) * fr.pat_w;
         self.g.ensure(&self.sims, n * hw * 4);
         var p = self.params(m, fr, n);
         p.dict0 = dict0;
         p.t0 = .{ t[0], t[1], t[2], 0 };
-        self.run("project_dict", p, @intCast((n * hw + 255) / 256), &.{ m.buf.at(1), self.sims.at(4), dict_q.at(19) });
+        const groups: u32 = @intCast((n * hw + 255) / 256);
+        if (cell) |c| {
+            self.run("project_cell", p, groups, &.{ m.buf.at(1), self.sims.at(4), dict_q.at(19), c.at(22) });
+        } else self.run("project_dict", p, groups, &.{ m.buf.at(1), self.sims.at(4), dict_q.at(19) });
         self.run("sim_norm", p, n, &.{self.sims.at(4)});
-    }
-
-    /// Record: simulate dictionary entries [dict0, dict0 + n) and fold their inner products
-    /// with the first `n_exp` patterns into the running best.
-    pub fn dictChunk(self: *Detector, m: MasterGpu, fr: Frame, t: [3]f32, pats: Buf, dict_q: Buf, n: u32, dict0: u32, n_exp: u32) void {
-        self.dictSims(m, fr, t, dict_q, n, dict0);
-        var p = self.params(m, fr, n);
-        p.dict0 = dict0;
-        p.n_dict = n;
-        p.n_exp = n_exp;
-        self.run("dict_score", p, n_exp, &.{ pats.at(3), self.sims.at(12), self.dict_best.at(13) });
     }
 };
