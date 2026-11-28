@@ -553,15 +553,40 @@ try {
     let lit = 0;
     for (let i = 0; i < cd.length; i += 4) if (cd[i] + cd[i + 1] + cd[i + 2] > 300) lit++;
     const view = { noise: noiseCap(), still: document.getElementById("bg-static-cap").textContent, map: document.getElementById("bg-noise").width, lit };
+    // the weights the noise gives: under shot noise alone (counted electrons) the same for every
+    // pixel the patterns light; none under CLAHE, the map saying so
+    const pick = document.getElementById("bg-map");
+    pick.value = "weights";
+    pick.dispatchEvent(new Event("change"));
+    // (the weights' key starts at 0, the noise map's does not)
+    for (let i = 0; i < 100 && !/^\\s*0\\.00\\s/.test(noiseCap()); i++) await new Promise((r) => setTimeout(r, 100));
+    const wts = await window.ze.pattern(0, "weights");
+    const lighted = [...wts].filter((v) => v > 0.05);
+    const weights = { cap: noiseCap(), spread: Math.max(...lighted) - Math.min(...lighted), share: lighted.length / wts.length };
+    const clahe = document.querySelector('.field[data-key="clahe"] input');
+    clahe.checked = true;
+    clahe.dispatchEvent(new Event("change", { bubbles: true }));
+    for (let i = 0; i < 50 && !/CLAHE/.test(noiseCap()); i++) await new Promise((r) => setTimeout(r, 100));
+    weights.clahe = noiseCap();
+    weights.flat = [...(await window.ze.pattern(0, "weights"))].every((v) => v === 1);
+    weights.dim = document.querySelector('.field[data-key="noise_weights"]').dataset.off;
+    clahe.checked = false;
+    clahe.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 300));
+    pick.value = "noise";
+    pick.dispatchEvent(new Event("change"));
     const smooth = [...document.querySelectorAll("#angle-readout dt")].map((d) => d.textContent).join(" ");
     const n = window.ze.noise;
-    return { a: n.a, b: n.b, set: s.noise_a, kv, on, finite: pat.every(Number.isFinite), off: !window.ze.settings.anscombe, view, smooth };`);
+    return { a: n.a, b: n.b, set: s.noise_a, kv, on, finite: pat.every(Number.isFinite), off: !window.ze.settings.anscombe, view, smooth, weights };`);
   check("the noise is measured from the scan and the patterns read through the Anscombe transform",
     Math.abs(noise.a - 1) < 0.1 && Math.abs(noise.b) < 1 && noise.set === 0 && /var/.test(noise.kv) && /row σ/.test(noise.kv) && /averaged/.test(noise.kv) && noise.on && noise.finite && noise.off,
     `variance ${noise.a} × mean + ${noise.b} (counted electrons: 1 and 0), the setting left at ${noise.set}; ${noise.kv}`);
   check("the noise is drawn beside the static background, and the master's smoothing says what it is",
-    /^noise \/ line\s+[\d.]+\s+[\d.]+$/.test(noise.view.noise) && /^static background · [\d,]+ patterns/.test(noise.view.still) && noise.view.map > 1 && noise.view.lit > 100 && /footprint/.test(noise.smooth) && /levels/.test(noise.smooth),
+    /^\s*[\d.]+\s+[\d.]+$/.test(noise.view.noise) && /^static background · [\d,]+ patterns/.test(noise.view.still) && noise.view.map > 1 && noise.view.lit > 100 && /footprint/.test(noise.smooth) && /levels/.test(noise.smooth),
     `${noise.view.still}; ${noise.view.noise}; ${noise.view.lit} pixels of the curve; ${noise.smooth}`);
+  check("the noise's weights: the same for every pixel under shot noise alone, none under CLAHE",
+    /^\s*[\d.]+\s+[\d.]+$/.test(noise.weights.cap) && noise.weights.spread < 0.05 && noise.weights.share > 0.5 && /none under CLAHE/.test(noise.weights.clahe) && noise.weights.flat && noise.weights.dim === "1",
+    JSON.stringify(noise.weights));
   // back to the example for what follows
   await evaluate(`${job("btn-example")} return 1;`);
   await evaluate(`${job("btn-index")} return 1;`);

@@ -146,10 +146,23 @@ pub const Settings = struct {
     /// it is read, becomes 2 / a × √(a z + 3a² / 8 + b) (a, b: noise_a and noise_b, divided by
     /// the pixels a reduced pixel averages), whose noise is the same in every pixel whatever
     /// its mean. The averaging, the backgrounds, the filters and the correlation then work on
-    /// it: the correlation weighs every pixel by what it tells, where on the patterns as stored
-    /// a bright pixel's larger noise counts for as much as a dark pixel's signal. Nothing
-    /// before the noise is known.
+    /// it. It evens out the noise, but a pattern's bands are a modulation of its background, so
+    /// the even noise is not what the correlation needs: on real scans it changes nothing, at
+    /// any noise level tried (noise_weights is what weighs the pixels). Nothing before the
+    /// noise is known.
     anscombe: bool = false,
+    /// Each pixel weighed by the noise, for the correlation that tells the orientation best (a
+    /// matched filter). A pattern's bands are a modulation of its background, so once the static
+    /// background is taken away a pixel's signal is in proportion to its expected level μ (the
+    /// patterns' average there), while its noise variance is a μ + b (the scan's line, times
+    /// the pixel's own measured factor): the weight is μ / (a μ + b); μ² / (a μ + b) when the
+    /// dynamic background divides; μ / σ(μ) through the Anscombe transform, whose noise is the
+    /// same everywhere. Under shot noise alone every pixel weighs the same and nothing changes;
+    /// the brighter pixels count for more as read noise takes over. Not under CLAHE, whose
+    /// equalization remaps the levels the weights are worked out from, nor in the geometry
+    /// fits; indexing and the scores use them. The noise is measured on first need; with none
+    /// known, no weights.
+    noise_weights: bool = true,
     /// Quads of patterns the noise is measured on (fitNoise): three side by side along a map
     /// row and the middle's neighbour in the next row, their middles on a lattice over the
     /// map; fewer for large patterns.

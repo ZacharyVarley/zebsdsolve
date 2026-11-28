@@ -54,6 +54,9 @@ pub const Options = struct {
     /// the generalized Anscombe transform's a and b at these images' size, applied as they are
     /// unpacked (noise.zig; null: none)
     anscombe: ?[2]f32 = null,
+    /// each pixel's weight at the images' size, the last of the filters (Engine.noiseWeights;
+    /// null: none)
+    weights: ?Buf = null,
 };
 
 pub const Prep = struct {
@@ -202,6 +205,7 @@ pub const Prep = struct {
             self.perPixel("combine", p, &.{ fine.at(3), free[2].at(4), free[0].at(2) });
             take(&cur, &free, 0);
         }
+        if (o.weights) |wt| self.perPixel("weigh", p, &.{ cur.at(2), wt.at(4) });
         if (o.normalize) self.perImage("normalize", p, &.{cur.at(2)});
         if (cur.id != img.id) g.copy(cur, 0, img, 0, bytes);
     }

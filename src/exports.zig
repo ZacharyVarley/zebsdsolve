@@ -409,10 +409,11 @@ export fn ze_pattern_shape(e: *Engine, full: u32, out: *[2]u32) i32 {
 /// neighbours when settings.nlpar, then filtered), 2 averaged with its neighbours and not
 /// filtered; 3 not the cell's pattern but the static background subtracted from every pattern
 /// (settings.static_background; an error when none is); 4 not a pattern but each detector
-/// pixel's noise against the last noise fit's line (an error before one). With
-/// settings.anscombe, 2 comes back in stored levels by the exact unbiased inverse.
+/// pixel's noise against the last noise fit's line (an error before one); 5 not a pattern but
+/// each pixel's weight from the noise (settings.noise_weights; 1 everywhere when there are
+/// none). With settings.anscombe, 2 comes back in stored levels by the exact unbiased inverse.
 export fn ze_pattern(e: *Engine, cell: u64, processed: u32, full: u32, out: [*]f32, len: usize) i32 {
-    if (processed > 4) return failed(e, "pattern", error.UnknownKind);
+    if (processed > 5) return failed(e, "pattern", error.UnknownKind);
     e.pattern(cell, @enumFromInt(processed), e.viewLevel(full != 0), out[0..len]) catch |err| return failed(e, "pattern", err);
     return 0;
 }
@@ -539,6 +540,9 @@ export fn ze_background_stats(e: *Engine, out: *Engine.BackgroundStats, curve: ?
 
 /// Fit the pattern centre by the search of settings pc_*; the geometry takes the result.
 export fn ze_fit_pc(e: *Engine, out: *pcfit.Result) i32 {
+    // (the fits' patterns go unweighted: Engine.noiseWeights)
+    e.unweighted = true;
+    defer e.unweighted = false;
     out.* = pcfit.run(e) catch |err| return failed(e, "fit_pc", err);
     return 0;
 }
@@ -616,6 +620,8 @@ export fn ze_pc_level_ballots(e: *Engine, i: u32, out: ?[*]f32, cap: usize, info
 /// The vote for the pattern centre and then the plane of source points, from the geometry as
 /// it was given (planefit.auto); the geometry takes the result.
 export fn ze_fit_auto(e: *Engine, out: *planefit.PlaneResult) i32 {
+    e.unweighted = true;
+    defer e.unweighted = false;
     out.* = planefit.auto(e) catch |err| return failed(e, "fit_auto", err);
     return 0;
 }
@@ -624,6 +630,8 @@ export fn ze_fit_auto(e: *Engine, out: *planefit.PlaneResult) i32 {
 /// the affine or projective transformation of the scan's indices through them. The geometry
 /// takes the plane.
 export fn ze_fit_plane(e: *Engine, out: *planefit.PlaneResult) i32 {
+    e.unweighted = true;
+    defer e.unweighted = false;
     out.* = planefit.plane(e) catch |err| return failed(e, "fit_plane", err);
     return 0;
 }

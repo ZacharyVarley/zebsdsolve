@@ -83,6 +83,15 @@ fn background(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
     img[tid] = img[tid] - other[tid % hw];
 }
 
+// each pixel times its weight (the noise's matched filter: Engine.noiseWeights)
+@compute @workgroup_size(256)
+fn weigh(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let tid = flat_id(wid, lid, pp.grid_x, 256u);
+    let hw = pp.h * pp.w;
+    if (tid >= pp.n * hw) { return; }
+    img[tid] = img[tid] * other[tid % hw];
+}
+
 @compute @workgroup_size(256)
 fn combine(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     let tid = flat_id(wid, lid, pp.grid_x, 256u);

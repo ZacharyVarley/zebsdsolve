@@ -272,7 +272,7 @@ function afterSettings(keys) {
     showCell();
     showMaster();
   }
-  if (groups.has("bgstatic") || groups.has("resolution")) showBg();
+  if (["bgstatic", "resolution", "noise", "clahe", "bgdynamic"].some((g) => groups.has(g))) showBg();
   if (groups.has("roi") || keys.includes("fit_grid")) { st.fit = null; drawMapOverlay(); showRoi(); }
   // the noise measured again on other quads; the static background's numbers follow it and the model
   if (st.scan && (keys.includes("noise_quads") || keys.some((k) => ["static_background", "static_patterns", "noise_a", "noise_b"].includes(k)))) quietNoise(keys.includes("noise_quads"));
@@ -2219,7 +2219,7 @@ async function showBg() {
     blank("bg-static");
     blank("bg-noise");
     $("bg-static-cap").textContent = "static background";
-    $("bg-noise-cap").textContent = "noise / line";
+    $("bg-noise-cap").textContent = "";
     return;
   }
   try {
@@ -2231,17 +2231,20 @@ async function showBg() {
       drawGray($("bg-static"), img, w, h);
       $("bg-static-cap").textContent = s.static_background === "file" ? "static background · the file's" : `static background · ${b ? `${b.taken.toLocaleString()} patterns${b.errorRatio > 0 ? ` · ±${(100 * b.errorRatio).toFixed(1)} %` : ""}` : "average"}`;
     }
-    if (!st.noise) { blank("bg-noise"); $("bg-noise-cap").textContent = "noise / line · not measured"; }
+    // the noise against its line, or the weights the noise gives (none: say why)
+    const which = $("bg-map").value;
+    const none = which === "weights" ? (!s.noise_weights ? "off" : s.clahe ? "none under CLAHE" : !st.noise ? "noise not measured" : "") : !st.noise ? "not measured" : "";
+    if (none) { blank("bg-noise"); $("bg-noise-cap").textContent = ` ${none}`; }
     else {
-      const m = await st.ze.pattern(0, "noise", false);
+      const m = await st.ze.pattern(0, which, false);
       if (stale()) return;
-      const [lo, hi] = quantiles(m, 0.01, 0.99);
+      const [lo, hi] = which === "weights" ? [0, Math.max(...quantiles(m, 0, 1))] : quantiles(m, 0.01, 0.99);
       drawHeat($("bg-noise"), m, w, h, lo, hi);
       // (its colours' key in the caption: the low end, the colours, the high end)
       const bar = document.createElement("span");
       bar.className = "cbar";
       bar.append(` ${lo.toFixed(2)} `, document.createElement("i"), ` ${hi.toFixed(2)}`);
-      $("bg-noise-cap").replaceChildren("noise / line", bar);
+      $("bg-noise-cap").replaceChildren(bar);
     }
   } catch (e) {
     if (!stale() && !st.gpuLost) log(`background view: ${e.message || e}`, true);
@@ -2758,6 +2761,7 @@ function updateWiring() {
     download(st.scanName.replace(/\.[^.]+$/, "") + "-indexed.h5oina", bytes, "application/x-hdf5");
     showFrame();
   }));
+  $("bg-map").addEventListener("change", showBg);
   $("frame-pick").addEventListener("change", (e) => {
     st.ze.frame = e.target.value === "file" && st.frameFound ? st.frameFound.frame : null;
     showFrame();

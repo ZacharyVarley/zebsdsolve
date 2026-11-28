@@ -159,6 +159,17 @@ const BgKey = struct {
     anscombe: [2]f32,
 };
 
+/// What the noise's weights at a level were made from (noiseWeights).
+const WtKey = struct {
+    ab: [2]f64,
+    /// the average's patterns, and the noise fit (its count, as fits come and go)
+    n: u32,
+    fits: u32,
+    bin: f64,
+    anscombe: bool,
+    divide: bool,
+};
+
 /// A dictionary of one grid, with what was learned of it.
 const Dictionary = struct {
     dict: []f32 = &.{},
@@ -574,6 +585,13 @@ pub const Engine = struct {
     items_gpu: [2]Buf = .{ .{}, .{} },
     bg_gpu: [2]Buf = .{ .{}, .{} },
     bg_key: [2]?BgKey = .{ null, null },
+    /// each pixel's weight from the noise at each level (noiseWeights), and what it was made from
+    wt_gpu: [2]Buf = .{ .{}, .{} },
+    wt_key: [2]?WtKey = .{ null, null },
+    /// noise fits made on this scan (the weights follow the last)
+    noise_fits: u32 = 0,
+    /// a geometry fit is running: its patterns go unweighted (noiseWeights)
+    unweighted: bool = false,
     raw_host: std.ArrayList(u8) = .empty,
     red_host: std.ArrayList(f32) = .empty,
     /// stored patterns by cell (see PatternCache), and scratch for what a read finds missing
@@ -708,7 +726,7 @@ pub const Engine = struct {
         gpa.free(self.avg_var);
         for (self.peaks.items) |*b| self.g.release(b);
         self.peaks.deinit(gpa);
-        for (0..2) |k| inline for (.{ "raw", "pats", "items_gpu", "bg_gpu" }) |f| self.g.release(&@field(self, f)[k]);
+        for (0..2) |k| inline for (.{ "raw", "pats", "items_gpu", "bg_gpu", "wt_gpu" }) |f| self.g.release(&@field(self, f)[k]);
         self.g.release(&self.records);
         self.g.release(&self.chance);
         gpa.free(self.chance_med);
@@ -802,6 +820,7 @@ pub const Engine = struct {
         self.avg_n = 0;
         self.avg_taken = 0;
         self.bg_key = .{ null, null };
+        self.wt_key = .{ null, null };
         self.told_no_background = false;
         self.gpa.free(self.noise_map);
         self.noise_map = &.{};
@@ -1547,8 +1566,90 @@ pub const Engine = struct {
         return self.bg_gpu[k];
     }
 
+    /// Each pixel's weight at a level for the correlation (settings.noise_weights; null: none),
+    /// the noise's matched filter. A pattern's bands are a modulation of its background: once
+    /// the static background is taken away, a pixel's signal is in proportion to its expected
+    /// light (the patterns' average there, μ, less the camera's offset d, which the line bounds)
+    /// and its noise variance is v = a μ + b (the scan's line; a reduced pixel averages
+    /// binning² stored ones, which divides a and b). The weight is the signal over the
+    /// variance, (μ − d) / v; (μ − d) μ / v when the dynamic background divides (the hump is
+    /// then divided out of the signal, into the noise); through the Anscombe transform, whose
+    /// noise is the same in every pixel, (μ − d) / σ(μ). Under shot noise alone μ / v is the same
+    /// everywhere and nothing changes; the brighter pixels count for more as read noise takes
+    /// over. (Each pixel's own measured factor on the line is left out: on the nickel scan the
+    /// weights with it accepted fewer and were less precise at every noise level tried.) None
+    /// under CLAHE, and none for the geometry fits: indexing and the scores use them.
+    /// Normalized to a mean of 1 in the mask. None where the noise or the average is not known.
+    fn noiseWeights(self: *Engine, lv: Level) !?Buf {
+        // (none under CLAHE: its equalization remaps the levels the weights are worked out
+        // from, and with it the weights cost matches: on the EDAX scan with read noise added,
+        // 80 % accepted became 55 %, where without CLAHE they took 85 % to 87 %)
+        // (nor in the geometry fits: on six-column strips of the nickel scan the weighted fit
+        // told the tilt line from one centre by less on three of five and put the source
+        // further off on four; over the whole map it came 0.00042 from kikuchipy's pattern
+        // centre where unweighted 0.00051: no clear gain, so the fits stay as tested)
+        if (!self.set.noise_weights or self.set.clahe or self.unweighted) return null;
+        // (the signal the weights are worked out for is what is left when a background is taken
+        // away: with none taken, the patterns' own hump would be weighed)
+        if (self.set.static_background == .none and self.set.dynamic_background == .none) return null;
+        const ab = self.noiseModel() orelse return null;
+        try self.ensureAverage();
+        const i = try self.info();
+        if (self.avg.len != @as(usize, i.pat_h) * i.pat_w) return null;
+        const k = @intFromEnum(lv);
+        const f = self.binOf(lv);
+        const gat = self.set.anscombe;
+        const divide = self.set.dynamic_background == .divide;
+        const key: WtKey = .{ .ab = ab, .n = self.avg_n, .fits = self.noise_fits, .bin = f, .anscombe = gat, .divide = divide };
+        if (self.wt_key[k] != null and std.meta.eql(self.wt_key[k].?, key)) return self.wt_gpu[k];
+        const gpa = self.gpa;
+        const hw = try self.patternShape(lv);
+        const px = @as(usize, hw[0]) * hw[1];
+        const mu = try gpa.alloc(f32, px);
+        defer gpa.free(mu);
+        try reduce.patterns(gpa, std.mem.sliceAsBytes(self.avg), 1, i.pat_h, i.pat_w, 4, f, mu);
+        const a = ab[0] / (f * f);
+        const b = ab[1] / (f * f);
+        // (the signal is in proportion to the light, the level above the camera's offset d;
+        // with read noise r the line's b is r² − a d, so d is at least −b / a, and nothing
+        // says more: with b ≤ 0 the weights come out the same for every pixel)
+        const d = @max(0, -b / a);
+        const wts = try gpa.alloc(f32, px);
+        defer gpa.free(wts);
+        const m = self.maskOf(hw[0], hw[1]);
+        var sum: f64 = 0;
+        var cnt: f64 = 0;
+        var counts = true;
+        for (0..px) |p| {
+            const u: f64 = mu[p];
+            const line = a * u + b;
+            const r_: f64 = @as(f64, @floatFromInt(p / hw[1])) - m[0];
+            const c_: f64 = @as(f64, @floatFromInt(p % hw[1])) - m[1];
+            const inside = m[2] <= 0 or r_ * r_ + c_ * c_ <= m[2];
+            // (patterns that are not a detector's counts, light above an offset with a positive
+            // noise variance everywhere in the mask, get none: the line says nothing of them)
+            if (inside and !(u > d and line > 0)) counts = false;
+            if (!counts) break;
+            const lit = @max(u - d, 0);
+            const v = @max(line, 1e-12);
+            const w: f64 = if (gat) lit / @sqrt(v + 0.375 * a * a) else if (divide) lit * @max(u, 0) / v else lit / v;
+            wts[p] = @floatCast(w);
+            if (inside) {
+                sum += w;
+                cnt += 1;
+            }
+        }
+        if (!counts or !(sum > 0)) return null;
+        const norm: f32 = @floatCast(cnt / sum);
+        for (wts) |*w| w.* *= norm;
+        self.g.ensure(&self.wt_gpu[k], px * 4);
+        self.g.writeSlice(self.wt_gpu[k], 0, f32, wts);
+        self.wt_key[k] = key;
+        return self.wt_gpu[k];
+    }
+
     /// The pattern filters at a level; the band pass keeps its size on the detector.
-    pub fn prepOptions(self: *const Engine, lv: Level, hw: [2]u32, static: ?Buf) prep_mod.Options {
+    pub fn prepOptions(self: *const Engine, lv: Level, hw: [2]u32, static: ?Buf, weights: ?Buf) prep_mod.Options {
         const s = &self.set;
         const f = self.binOf(lv);
         return .{
@@ -1564,6 +1665,7 @@ pub const Engine = struct {
             .bp_coarse = s.bp_coarse / f,
             .mask = self.maskOf(hw[0], hw[1]),
             .anscombe = self.anscombeAt(lv),
+            .weights = weights,
         };
     }
 
@@ -1629,25 +1731,29 @@ pub const Engine = struct {
     };
 
     fn uploadCellsAs(self: *Engine, cells: []const u64, levels: []const Level, how: Upload) !void {
-        // (the transform needs the noise: the scan's own, measured on first need, or none when
-        // the scan cannot be measured)
-        if (self.set.anscombe and !(self.set.noise_a > 0)) self.ensureNoise() catch |err| switch (err) {
+        // (the transform and the weights need the noise: the scan's own, measured on first
+        // need, or none when the scan cannot be measured)
+        if ((self.set.anscombe or (self.set.noise_weights and how.filter)) and !(self.set.noise_a > 0)) self.ensureNoise() catch |err| switch (err) {
             error.Cancelled => return err,
-            else => self.events.log("noise: not measured ({s}), so the patterns go untransformed", .{@errorName(err)}),
+            else => self.events.log("noise: not measured ({s}), so the patterns go untransformed and unweighted", .{@errorName(err)}),
         };
         var need = [2]bool{ false, false };
         for (levels) |lv| need[@intFromEnum(lv)] = true;
         // the backgrounds first: averaging reads patterns through the same host buffer
         var bg: [2]?Buf = .{ null, null };
+        var wt: [2]?Buf = .{ null, null };
         for (0..2) |k| {
-            if (need[k] and how.filter) bg[k] = try self.staticBackground(@enumFromInt(k));
+            if (need[k] and how.filter) {
+                bg[k] = try self.staticBackground(@enumFromInt(k));
+                wt[k] = try self.noiseWeights(@enumFromInt(k));
+            }
         }
         if (!self.set.nlpar) {
             const bytes = try self.readCells(cells, true);
             for (0..2) |k| {
                 if (!need[k]) continue;
                 const lv: Level = @enumFromInt(k);
-                try self.uploadLevel(lv, cells, bytes, if (how.filter) self.prepOptions(lv, try self.patternShape(lv), bg[k]) else null);
+                try self.uploadLevel(lv, cells, bytes, if (how.filter) self.prepOptions(lv, try self.patternShape(lv), bg[k], wt[k]) else null);
             }
             return;
         }
@@ -1708,7 +1814,7 @@ pub const Engine = struct {
             if (!need[k]) continue;
             const lv: Level = @enumFromInt(k);
             const hw = try self.patternShape(lv);
-            self.prep.filter(self.pats[k], n, hw[0], hw[1], self.prepOptions(lv, hw, bg[k]));
+            self.prep.filter(self.pats[k], n, hw[0], hw[1], self.prepOptions(lv, hw, bg[k], wt[k]));
         }
     }
 
@@ -2583,6 +2689,8 @@ pub const Engine = struct {
         h.update(json);
         h.update(std.mem.asBytes(&self.geo));
         h.update(std.mem.asBytes(&self.scan_serial));
+        // (a fit's patterns go unweighted: chance is measured for them apart)
+        h.update(std.mem.asBytes(&self.unweighted));
         for (self.phases.items) |*p| h.update(std.mem.asBytes(&p.serial));
         const key = h.final() | 1;
         if (key == self.chance_key and self.chance_med.len == n_ph) return;
@@ -3039,6 +3147,7 @@ pub const Engine = struct {
         const rep = try self.measureNoise(mids, &self.noise_curve, self.noise_map);
         self.noise_report = rep;
         self.noise_fitted = true;
+        self.noise_fits +%= 1;
         self.noise_inverse = null;
         self.events.log("noise: variance {d:.5} × mean + {d:.4} (stored levels, means {d:.1} to {d:.1}); each row's own offset {d:.3}, each column's {d:.3}; correlation with the next pixel {d:.3} along a row, {d:.3} along a column; from {d} quads of {d}", .{ rep.a, rep.b, rep.lo, rep.hi, rep.row_sd, rep.col_sd, rep.corr_x, rep.corr_y, rep.used, rep.quads });
         return rep;
@@ -3217,6 +3326,9 @@ pub const Engine = struct {
         /// not a pattern: each detector pixel's noise against what the last noise fit's line
         /// gives for its mean (1: as the line says; 0: not measured)
         noise = 4,
+        /// not a pattern: each pixel's weight from the noise (noiseWeights; 1 everywhere when
+        /// there are none)
+        weights = 5,
     };
 
     /// One pattern as f32 at a level, at a stage of the pipeline. When it was averaged with
@@ -3230,6 +3342,19 @@ pub const Engine = struct {
         if (view == .background) {
             const bg = try self.staticBackground(lv) orelse return error.NoBackground;
             g.read(bg, 0, std.mem.sliceAsBytes(out));
+            try g.wait();
+            return;
+        }
+        if (view == .weights) {
+            if (self.set.noise_weights and !(self.set.noise_a > 0)) self.ensureNoise() catch |err| switch (err) {
+                error.Cancelled => return err,
+                else => {},
+            };
+            const wt = try self.noiseWeights(lv) orelse {
+                @memset(out, 1);
+                return;
+            };
+            g.read(wt, 0, std.mem.sliceAsBytes(out));
             try g.wait();
             return;
         }

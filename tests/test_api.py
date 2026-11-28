@@ -473,6 +473,8 @@ def main():
     check("the averaging's defaults are the published method", (d["nlpar"], d["nlpar_radius"], d["nlpar_iterations"], d["nlpar_lambda"]) == (False, 3, 1, 0.7), "off; when on, one pass over 7 × 7 at lambda 0.7")
     worst = worst_raw = worst_shares = 0.0
     views = []
+    # (against the reference: the averaging alone, the noise's weights set aside)
+    s.configure(noise_weights=False)
     for radius, passes, lam in ((1, 3, 0.7), (2, 2, 0.9), (3, 1, 0.7)):
         s.configure(nlpar=True, nlpar_radius=radius, nlpar_iterations=passes, nlpar_lambda=lam)
         ref, shares = nlpar_reference(noisy, radius, passes, lam)
@@ -489,7 +491,7 @@ def main():
     check("neighbour averaging is the method as written", worst < 2e-5, f"largest difference from the reference {worst:.1e} (pixels are about {1 / 60:.3f}), for 3 passes of 3 × 3, 2 of 5 × 5 and 1 of 7 × 7")
     check("a pattern can be looked at averaged and not yet filtered, with what went into it", worst_raw < 1e-5 and worst_shares < 1e-5 and all(views),
           f"the unfiltered averages differ from the reference by at most {worst_raw:.1e} of the patterns' spread, each one's shares of its neighbours by {worst_shares:.1e}")
-    s.configure(mask=True, nlpar=False)
+    s.configure(mask=True, nlpar=False, noise_weights=True)
     s.pattern(0)
     check("a pattern not averaged has no such account", s.nlpar_view() is None and np.array_equal(s.pattern(5, "averaged"), s.pattern(5, False)))
 
@@ -719,7 +721,9 @@ def main():
     proc = s.pattern(0, processed=True)
     check("patterns come as stored and filtered", raw.shape == (60, 60) and 0 <= raw.min() and raw.max() <= 255 and abs(float(proc.sum())) < 1e-2 and abs(float((proc ** 2).sum()) - 1) < 1e-3)
 
-    # the filters against their definitions, one at a time on stored pixels
+    # the filters against their definitions, one at a time on stored pixels (the noise's weights,
+    # which come after them, set aside)
+    s.configure(noise_weights=False)
     cells = s.lattice(1024)
     avg = np.mean([s.pattern(int(c), processed=False) for c in cells], axis=0)
     s.configure(static_background="average", dynamic_background="none", mask=False, static_patterns=1024)
@@ -761,7 +765,7 @@ def main():
     s.configure(mask=True, clahe_grid=4, clahe_bins=64, clahe_clip=40)
     inside = (np.arange(60)[:, None] - 29.5) ** 2 + (np.arange(60)[None, :] - 29.5) ** 2 <= 30 ** 2
     check("the mask comes last", np.abs(s.pattern(7) - unit(clahe_reference(before, 4, 64, 40.0), inside)).max() < 2e-4 and (s.pattern(7)[~inside] == 0).all())
-    s.configure(static_background="average", dynamic_background="subtract", clahe=False)
+    s.configure(static_background="average", dynamic_background="subtract", clahe=False, noise_weights=True)
     mean, std = s.pattern_stats()
     check("pattern statistics give an overview", mean.shape == (55, 75) and abs(float(mean[0, 0]) - raw.mean()) < 1e-2 and (std > 0).all())
     s.add_phase(NI)
@@ -967,6 +971,30 @@ def main():
     ang = [l for l in (out / "nickel.ang").read_text().splitlines() if not l.startswith("#")]
     ctf = (out / "nickel.ctf").read_text().splitlines()
     check("the results export as .ang and .ctf", len(ang) == 4125 and len(ang[0].split()) == 10 and ctf[0] == "Channel Text File" and len(ctf) == 4125 + 15, f"{len(ang)} and {len(ctf)} lines")
+
+    # the noise's weights, the matched filter for bands that are a modulation of the background:
+    # the nickel scan made dimmer (read noise of 6 levels added to its patterns as stored, a fast
+    # camera's) is accepted more when weighed; the weights lean toward the bright pixels; none
+    # under CLAHE
+    g = s.geometry
+    dim = np.stack([s.pattern(c, processed=False) for c in range(4125)])
+    dim = (dim + np.random.default_rng(6).normal(0, 6, dim.shape)).astype(np.float32)
+    w = ze.Solver()
+    w.add_phase(NI)
+    w.set_patterns(dim.reshape(55, 75, 60, 60))
+    w.set_geometry(pc=g["pc"], sample_tilt_deg=g["sample_tilt_deg"], detector_tilt_deg=g["detector_tilt_deg"], px_um=0)
+    accepted = {}
+    for on in (False, True):
+        w.configure(noise_weights=on)
+        accepted[on] = float((w.index()["z"] >= 15).mean())
+    wmap = w.pattern(0, "weights")
+    lit = wmap[wmap > 0]
+    w.configure(clahe=True)
+    none_under_clahe = bool((w.pattern(0, "weights") == 1).all())
+    nzw = w.noise()
+    w.close()
+    check("the noise's weights take more of a dim scan", accepted[True] > accepted[False] + 0.05 and lit.max() > 1.2 and lit.min() < 0.6 and none_under_clahe,
+          f"read noise added: {nzw['a']:.4f} × mean + {nzw['b']:.1f}; accepted {100 * accepted[False]:.1f} % unweighted, {100 * accepted[True]:.1f} % weighed (weights {lit.min():.2f} … {lit.max():.2f})")
 
     # a region of interest, then the fits from a wrong pattern centre
     s.configure(roi_x=10, roi_y=5, roi_w=20, roi_h=8)

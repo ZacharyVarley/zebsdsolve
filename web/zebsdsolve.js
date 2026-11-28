@@ -787,12 +787,14 @@ export class Zebsdsolve {
    *  anscombe setting, by the transform's exact unbiased inverse); "background", not the cell's
    *  pattern but the static background subtracted from every pattern (an error when the
    *  static_background setting subtracts none); "noise", not a pattern but each detector
-   *  pixel's noise against the line fitNoise measured (an error before one). */
+   *  pixel's noise against the line fitNoise measured (an error before one); "weights", not a
+   *  pattern but each pixel's weight from the noise (the noise_weights setting; 1 everywhere
+   *  when there are none). */
   pattern(cell, stage = true, full = false) {
     return this._serial(() => this._frame(async (f) => {
       const [h, w] = this.shape(full);
       const p = f.alloc(h * w * 4);
-      const k = stage === "noise" ? 4 : stage === "background" ? 3 : stage === "averaged" ? 2 : stage === "stored" || !stage ? 0 : 1;
+      const k = stage === "weights" ? 5 : stage === "noise" ? 4 : stage === "background" ? 3 : stage === "averaged" ? 2 : stage === "stored" || !stage ? 0 : 1;
       this._check(await this.x.ze_pattern(this.e, BigInt(cell), k, full ? 1 : 0, p, h * w), "pattern");
       const out = new Float32Array(this.mem, p, h * w).slice();
       // what the averaging did to it, kept with it (another pattern() replaces the engine's)

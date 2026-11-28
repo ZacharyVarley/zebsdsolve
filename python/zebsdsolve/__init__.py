@@ -317,10 +317,11 @@ class Solver:
         unbiased inverse); "background", not the cell's pattern but the static background
         subtracted from every pattern (an error when `static_background` subtracts none);
         "noise", not a pattern but each detector pixel's noise against the line the last
-        `fit_noise` measured (1: as the line says; 0: not measured)."""
+        `fit_noise` measured (1: as the line says; 0: not measured); "weights", not a pattern but
+        each pixel's weight from the noise (`noise_weights`; 1 everywhere when there are none)."""
         h, w = self.shape(full)
         out = np.empty(h * w, np.float32)
-        stage = {"averaged": 2, "background": 3, "noise": 4}.get(processed, None) if isinstance(processed, str) else None
+        stage = {"averaged": 2, "background": 3, "noise": 4, "weights": 5}.get(processed, None) if isinstance(processed, str) else None
         if stage is None:
             stage = int(bool(processed))
         self._check(self._lib.ze_pattern(self._e, int(cell), stage, int(full), _ptr(out, _n.f32p), out.size), "pattern")
