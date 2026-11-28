@@ -290,8 +290,10 @@ export function createPlaneView() {
     const { rows, cols } = scan;
     const n = pts.cells.length;
     const { x0, y0, w, h } = box;
-    const cell = Math.min(w / cols, h / rows);
-    const ox = x0 + (w - cell * cols) / 2, oy = y0 + (h - cell * rows) / 2;
+    // (a row kept under the map for its scale: a map as tall as the box would bury it)
+    const keyH = 34, hm = Math.max(10, h - keyH);
+    const cell = Math.min(w / cols, hm / rows);
+    const ox = x0 + (w - cell * cols) / 2, oy = y0 + (hm - cell * rows) / 2;
     ctx.fillStyle = "#0a0a0b"; ctx.fillRect(x0, y0, w, h);
     const far = new Float64Array(n);
     const used = [];
@@ -317,8 +319,9 @@ export function createPlaneView() {
     }
     ctx.restore();
     ctx.strokeStyle = "#2b2b30"; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, h - 1);
-    // the scale, under the map: viridis from 0 to the 95th percentile of the patterns' distances
-    const by = Math.min(y0 + h - 22, oy + cell * rows + 14), bw = Math.min(w - 24, 180), bx = x0 + (w - bw) / 2;
+    // the scale, under the map: viridis from 0 to the 95th percentile of the patterns' distances,
+    // and the left-out patterns' red between its ends
+    const by = oy + cell * rows + 10, bw = Math.min(w - 24, 260), bx = x0 + (w - bw) / 2;
     for (let i = 0; i < bw; i++) {
       const c = viridis(i / (bw - 1));
       ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
@@ -327,7 +330,8 @@ export function createPlaneView() {
     ctx.fillStyle = "#9d9da4"; ctx.textBaseline = "top";
     ctx.textAlign = "left"; ctx.fillText("0", bx, by + 10);
     ctx.textAlign = "right"; ctx.fillText(`${top.toFixed(4)} and more`, bx + bw, by + 10);
-    ctx.textAlign = "center"; ctx.fillStyle = "rgb(212,97,95)"; ctx.fillText("red: left out", bx + bw / 2, by + 24);
+    ctx.textAlign = "center"; ctx.fillText("left out", bx + bw / 2 + 6, by + 10);
+    ctx.fillStyle = "rgb(212,97,95)"; ctx.fillRect(bx + bw / 2 - ctx.measureText("left out").width / 2 - 6, by + 12, 7, 7);
     ctx.textBaseline = "alphabetic";
     ctx.fillStyle = "#e6e6e8"; ctx.textAlign = "left";
     ctx.fillText("distance from the fit", x0, y0 - 6);
