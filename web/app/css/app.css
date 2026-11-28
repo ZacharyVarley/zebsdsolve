@@ -3,7 +3,7 @@
    near-black wells in either: the wells and what floats over them keep the dark set.
    The rail holds the steps and, at its foot, the status line that opens into the log; the
    panes take the window's whole height beside it. */
-:root, :root[data-theme="light"] .well, :root[data-theme="light"] .pats figcaption {
+:root, :root[data-theme="light"] .well, :root[data-theme="light"] .tile figcaption {
   color-scheme: dark;
   --well: #0a0a0b;
   --bg: #0e0e10;
@@ -310,27 +310,24 @@ input.slide:disabled { visibility: hidden; }
 .progress { position: absolute; left: 0; right: 0; top: -1px; height: 2px; background: transparent; overflow: hidden; }
 .progress > span { display: block; height: 100%; width: 0; background: var(--accent); box-shadow: 0 0 6px rgba(214, 176, 100, .55); transition: width .15s; }
 
-/* ── stage: the map over the dock, the pattern beside both; two bars to drag between them ── */
-.stage { min-width: 0; min-height: 0; display: grid; background: var(--line);
-  grid-template-columns: minmax(280px, 1fr) 4px minmax(200px, min(var(--pat-w, clamp(260px, 18vw, 360px)), calc(100% - 290px)));
-  grid-template-rows: minmax(140px, 1fr) 4px minmax(110px, min(var(--dock-h, 42%), calc(100% - 150px)));
-  grid-template-areas: "map sv pat" "sh sv pat" "dock sv pat"; }
-/* the Geometry step sets the selected pattern beside its simulations in the dock: the pattern
-   pane gives its room to the map and the dock */
-.app[data-tab="geometry"] .stage { grid-template-columns: minmax(0, 1fr) 0 0; grid-template-rows: minmax(120px, 1fr) 4px minmax(110px, min(var(--dock-h, 60%), calc(100% - 130px))); }
-.app[data-tab="geometry"] .pat-pane, .app[data-tab="geometry"] .split-v { display: none; }
+/* ── stage: the map and the selected pattern side by side, the step's views (the bench) the
+   whole width under them; two bars to drag between them. The pattern's four tiles are square
+   by default: the pane is as wide as the row above the bench is tall, less its bar. ── */
+.stage { --bench: var(--bench-h, 42vh); min-width: 0; min-height: 0; display: grid; background: var(--line);
+  grid-template-columns: minmax(280px, 1fr) 4px minmax(240px, min(var(--cell-w, calc(100vh - var(--bench) - 4px - var(--bar) - 1px)), calc(100% - 290px)));
+  grid-template-rows: minmax(140px, 1fr) 4px minmax(110px, min(var(--bench), calc(100% - 150px)));
+  grid-template-areas: "map sv side" "sh sh sh" "dock dock dock"; }
 /* no scan open: no pattern to show, so no pattern pane */
 .app[data-scan="0"] .stage { grid-template-columns: minmax(0, 1fr) 0 0; }
 .app[data-scan="0"] .pat-pane, .app[data-scan="0"] .split-v { display: none; }
 /* the Simulate step has no use for the map or a pattern: the master takes the whole height, and
    the crystal stands beside it */
 .app[data-tab="simulate"] .stage { grid-template-columns: minmax(280px, 1fr) 4px minmax(240px, min(var(--xtal-w, clamp(300px, 27vw, 480px)), calc(100% - 300px)));
-  grid-template-rows: minmax(0, 1fr) 0 0; grid-template-areas: "dock sv pat" "dock sv pat" "dock sv pat"; }
+  grid-template-rows: minmax(0, 1fr) 0 0; grid-template-areas: "dock sv side" "dock sv side" "dock sv side"; }
 .app[data-tab="simulate"] .map-pane, .app[data-tab="simulate"] .pat-pane, .app[data-tab="simulate"] .split-h { display: none; }
 .app[data-tab="simulate"] .split-v { display: block; }
 .app[data-tab="simulate"] .xtal-pane { display: flex; }
-/* (and the dock is the master's alone: no other view of it means anything here) */
-/* (the Simulate step needs no bar: the dock is the master's, and its own bar says the rest) */
+/* (the Simulate step needs no bar: the bench is the master's, and its own bar says the rest) */
 .app[data-tab="simulate"] .dock-pane > .pane-bar { display: none; }
 .facts-line { color: var(--muted); font: 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* (the crystal's facts are read whole: they wrap) */
@@ -342,8 +339,8 @@ input.slide:disabled { visibility: hidden; }
 .stereo-bar output { min-width: 5ch; color: var(--accent-ink); font: 600 11px var(--mono); }
 .pane { background: var(--bg); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .map-pane { grid-area: map; }
-.pat-pane { grid-area: pat; }
-.xtal-pane { grid-area: pat; display: none; }
+.pat-pane { grid-area: side; }
+.xtal-pane { grid-area: side; display: none; }
 .dock-pane { grid-area: dock; }
 .split { background: var(--panel); position: relative; z-index: 2; transition: background-color .12s; }
 .split-h { grid-area: sh; cursor: row-resize; }
@@ -367,6 +364,10 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 .seg button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-bg); }
 .seg button:disabled { opacity: .35; }
 .seg button:disabled:hover { color: var(--muted); background: transparent; }
+/* (a group's first: the scan's own maps before it, the results' from it) */
+.seg button.sep { border-left: 3px solid var(--line); }
+.seg button[data-busy="1"] { background-image: linear-gradient(90deg, transparent, rgba(214, 176, 100, .22), transparent); background-size: 200% 100%; animation: sweep 1.2s linear infinite; }
+@keyframes sweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 
 .well { position: relative; flex: 1; min-height: 0; min-width: 0; background: var(--well); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .well canvas { image-rendering: pixelated; max-width: 100%; max-height: 100%; display: block; }
@@ -393,30 +394,30 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 .legend .key { position: relative; display: block; }
 .legend .key span { position: absolute; font-size: 10px; color: var(--text); text-shadow: 0 0 3px #000, 0 0 3px #000; white-space: nowrap; }
 
-/* ── the pattern: three images and their numbers, laid out by the shape the pane has ── */
-.pat-pane { container-type: size; }
-.pats { flex: 1; min-height: 0; display: grid; gap: 1px; background: var(--line); grid-template: repeat(3, minmax(0, 1fr)) auto / minmax(0, 1fr); }
-@container (min-aspect-ratio: 5/8) { .pats { grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); } }
-@container (min-aspect-ratio: 2/1) { .pats { grid-template: minmax(0, 1fr) / repeat(3, minmax(0, 1fr)) minmax(190px, .8fr); } }
-.pats .facts-cell { background: var(--bg); overflow: auto; padding: 7px 10px; display: flex; flex-direction: column; gap: 6px; max-height: 100%; }
-.pats figure { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
-.pats .well canvas { width: 100%; height: 100%; object-fit: contain; }
-.pats figcaption { position: absolute; left: 0; bottom: 0; max-width: 100%; padding: 2px 7px; color: var(--muted); font-size: 10.5px; background: rgba(10, 10, 11, .74); border-top-right-radius: var(--rad-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
-/* a caption that is a choice: what the image shows, picked where it is shown */
-.pats figcaption.pick { pointer-events: auto; display: flex; align-items: center; gap: 2px; padding: 1px 6px 1px 1px; }
-.pats figcaption.pick > span { overflow: hidden; text-overflow: ellipsis; }
-.pats figcaption select { height: 19px; width: auto; min-width: 0; padding: 0 17px 0 6px; border: 1px solid transparent; border-radius: 3px; background: transparent var(--caret) no-repeat right 5px center / 8px 5px; color: var(--text); font-size: 10.5px; }
-.pats figcaption select:hover { border-color: var(--line); background-color: var(--raise); }
-.pats .well canvas.inset { position: absolute; right: 6px; top: 6px; width: auto; height: auto; max-width: 30%; max-height: 30%; border: 1px solid #55555c; box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); }
+/* ── the selected pattern: itself, its simulation, the two against each other, and its
+   numbers, two by two ── */
+.pats { flex: 1; min-height: 0; display: grid; gap: 1px; background: var(--line); grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); }
+.pats .facts-cell { background: var(--bg); overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; max-height: 100%; }
+/* an image tile: the picture filling it, its caption (or a choice of what it shows) in its corner */
+.tile { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
+.tile .well canvas { width: 100%; height: 100%; object-fit: contain; }
+.tile figcaption { position: absolute; left: 0; bottom: 0; max-width: 100%; padding: 2px 7px; color: var(--muted); font-size: 10.5px; background: rgba(10, 10, 11, .74); border-top-right-radius: var(--rad-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.tile figcaption.pick { pointer-events: auto; display: flex; align-items: center; gap: 2px; padding: 1px 6px 1px 1px; }
+.tile figcaption.pick > span { overflow: hidden; text-overflow: ellipsis; }
+.tile figcaption select { height: 19px; width: auto; min-width: 0; padding: 0 17px 0 6px; border: 1px solid transparent; border-radius: 3px; background: transparent var(--caret) no-repeat right 5px center / 8px 5px; color: var(--text); font-size: 10.5px; }
+.tile figcaption select:hover { border-color: var(--line); background-color: var(--raise); }
+.tile .well canvas.inset { position: absolute; right: 6px; top: 6px; width: auto; height: auto; max-width: 30%; max-height: 30%; border: 1px solid #55555c; box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); }
+#pat-sim-well { cursor: pointer; }
 
 .wipe { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--accent-hi); box-shadow: 0 0 0 1px rgba(0, 0, 0, .55); pointer-events: none; }
 .wipe::after { content: ""; position: absolute; left: -7px; top: 50%; width: 12px; height: 26px; margin-top: -13px; border-radius: 6px; background: var(--accent-hi); box-shadow: 0 0 0 1px rgba(0, 0, 0, .55); }
 #pat-cmp-well[data-split="1"] { cursor: ew-resize; }
 
-/* ── the dock ── */
-.dock { flex: 1; min-height: 0; display: flex; }
+/* ── the bench: the step's views ── */
+.dock { flex: 1; min-height: 0; display: flex; container-type: size; }
 .votes { flex: 1; min-height: 0; min-width: 0; }
-.pcv { display: grid; grid-template-columns: min(var(--cmp-w, 60%), 68%) minmax(0, 1fr); gap: 1px; background: var(--line); }
+.pcv { display: flex; }
+.pcv > .zone { flex: 1; }
 .zone { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 .zone-bar { flex: none; display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; min-height: 32px; padding: 3px 10px; border-bottom: 1px solid var(--line-soft); }
 .zone-bar .ttl { font-size: 11.5px; font-weight: 600; color: var(--text); letter-spacing: .02em; }
@@ -425,31 +426,26 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 .pcv figure { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: 0; background: var(--bg); }
 .pcv figcaption { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 3px 8px; color: var(--faint); font: 10.5px var(--mono); border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }
 .pcv figcaption span { overflow: hidden; text-overflow: ellipsis; }
-.pc-cmp-pair { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); }
-.pc-cmp-pair .well canvas { width: 100%; height: 100%; object-fit: contain; cursor: pointer; }
-.pc-tag { position: absolute; left: 8px; top: 6px; padding: 1px 6px; border-radius: 3px; font: 11.5px var(--mono); background: rgba(10, 10, 11, .7); color: var(--text); }
+.pc-tag { position: absolute; left: 8px; top: 6px; padding: 1px 6px; border-radius: 3px; font: 11.5px var(--mono); background: rgba(10, 10, 11, .7); color: var(--text); pointer-events: none; }
 .pc-tag[data-on="file"] { color: #8fbbe0; }
 .pc-tag[data-on="now"] { color: #e8c77e; }
-.pcv-cmp .readout { font-size: 11px; line-height: 1.5; white-space: pre; }
-.pcv-cmp .readout [data-on="file"] { color: var(--file-ink); }
-.pcv-cmp .readout [data-on="now"] { color: var(--now-ink); }
-.pcv-body { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1.25fr) minmax(0, 1fr); gap: 1px; background: var(--line); }
+/* the search: the volume (square), every slice, and the cross-hair's numbers, side by side */
+.pcv-body { flex: 1; min-height: 0; display: grid; grid-template-columns: min(calc(100cqh - 32px), 32%) minmax(0, 1fr) minmax(250px, auto); gap: 1px; background: var(--line); }
 .pcv .space .well canvas { image-rendering: auto; max-width: none; max-height: none; cursor: grab; }
 .pcv .space .well canvas:active { cursor: grabbing; }
 .pcv .every .well canvas { cursor: crosshair; }
 .pcv .every figcaption { justify-content: flex-start; }
 .pcv .every figcaption .slide { margin-left: auto; }
 .pcv figcaption label.check { font: 11px var(--font); color: var(--muted); }
-.vote-read { display: flex; flex-direction: column; gap: 5px; }
-.vote-read .readout { margin: 0; font-size: 10.5px; line-height: 1.5; white-space: pre; overflow: hidden; }
+.vote-read { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; background: var(--bg); overflow: auto; min-height: 0; }
+.vote-read .readout { margin: 0; font-size: 10.5px; line-height: 1.55; white-space: pre; overflow: hidden; }
 .vote-acts { display: flex; gap: 6px; flex-wrap: wrap; }
-.vote-read .marks { margin: 0; font-size: 10.5px; }
-.vote-read .marks .k { font-family: var(--mono); margin: 0 4px 0 8px; padding: 0 3px; border-radius: 2px; background: var(--well); }
-.vote-read .marks .k:first-child { margin-left: 0; }
+.vote-read .marks { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 2px 6px; margin-top: auto; font-size: 10.5px; color: var(--muted); }
+.vote-read .marks dt { font-family: var(--mono); text-align: center; padding: 0 3px; border-radius: 2px; background: var(--well); }
 .votes-empty { display: none; flex: 1; margin: 0; padding: 12% 24px 0; }
 .votes-empty .hint { max-width: 34em; margin: 0 auto 12px; text-align: center; }
 .votes-empty .readout { width: max-content; margin: 0 auto; font-size: 12px; line-height: 1.6; white-space: pre; }
-.votes[data-empty="1"] .pcv-search > :not(.zone-bar):not(.votes-empty), .votes[data-empty="1"] .pcv-search .zone-bar > :not(.ttl) { display: none; }
+.votes[data-empty="1"] .pcv-search > :not(.votes-empty) { display: none; }
 .votes[data-empty="1"] .votes-empty { display: block; }
 .dock-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .dock-view > .hint { flex: none; padding: 4px 10px; border-top: 1px solid var(--line-soft); background: var(--panel); }
@@ -458,7 +454,10 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 .dock-view:has(> [hidden]:first-child) > .hint, .dock-view[data-empty="1"] > .hint { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; border-top: 0; background: transparent; color: var(--muted); padding: 20px; }
 .dock-view[data-empty="1"] > .well { display: none; }
 .dock-view[data-empty="0"] > #master-hint { display: none; }
-/* a view's own controls, under the dock's bar */
+/* the background: the static background and the noise map square, the noise curve the rest */
+.bg-view { flex: 1; min-height: 0; display: grid; grid-template-columns: min(100cqh, 26%) min(100cqh, 26%) minmax(0, 1fr); gap: 1px; background: var(--line); }
+.bg-view .chart-tile .well canvas { image-rendering: auto; object-fit: fill; }
+/* a view's own controls, under the bench's bar */
 .view-bar { flex: none; display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; padding: 4px 8px; border-bottom: 1px solid var(--line-soft); background: var(--bg); }
 .view-bar select { width: auto; max-width: 220px; height: 22px; font-size: 11.5px; padding: 0 20px 0 7px; }
 .dock-view[data-empty="1"] .view-bar > :not(#master-src) { opacity: .4; pointer-events: none; }
@@ -571,7 +570,7 @@ body[data-resize="col"] * { cursor: col-resize !important; }
 
 /* a narrow window: the panes one under another, as tall as they come */
 @media (max-width: 1100px) {
-  .stage, .app[data-tab="simulate"] .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "map" "pat" "dock"; gap: 1px; }
+  .stage, .app[data-tab="simulate"] .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "map" "side" "dock"; gap: 1px; }
   .app[data-tab="simulate"] .stage { grid-template-rows: 0 minmax(0, 1fr) minmax(0, 1.2fr); }
   .split, .app[data-tab="simulate"] .split-v { display: none; }
 }
@@ -586,8 +585,6 @@ label.check[data-off="1"] { opacity: .4; }
 .fields.pstep .field.toggle > span { font-weight: 500; }
 .panel .pstep + .pstep { margin-top: -2px; }
 .panel h4[title] { cursor: help; }
-
-#overview-source { width: auto; height: 22px; padding: 0 22px 0 6px; font-size: 11.5px; }
 
 /* ── the File menu: what opens and saves, the theme, and the conventions ── */
 .menu { position: relative; flex: none; }

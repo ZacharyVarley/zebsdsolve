@@ -141,7 +141,7 @@ export function createPlaneView() {
     }
     if (below) key(ctx, padX, padT + ph + 16, W - 2 * padX, keyH - 16, true);
     else key(ctx, padX + 3 * pw + 3 * gap, padT, keyW - gap, ph, false);
-    $("plane-cap").textContent = `${MODELS[r.model ?? (r.kind === 2 ? 3 : 2)]} through ${r.nUsed.toLocaleString()} of ${r.nPatterns.toLocaleString()} patterns  ·  each cell's PC change as one colour: x, y the hue, z the lightness`;
+    $("plane-cap").textContent = `${MODELS[r.model ?? (r.kind === 2 ? 3 : 2)]}  ·  ${r.nUsed.toLocaleString()} / ${r.nPatterns.toLocaleString()} patterns  ·  hue: Δx, Δy  ·  lightness: Δz`;
     $("plane-cap").title = "Each cell's change in (PCx, PCy, PCz) is one point in OKLab, a colour space in which distance is close to how different two colours look: the change in x and y sets the hue and its strength, the change in z the lightness. One scale for the three, so an equal change in any direction looks about equally different. x is counted in pattern heights, like y and z. The key's rim stands for each map's own scale, written above the map.";
   }
 
@@ -335,7 +335,7 @@ export function createPlaneView() {
     if (empty || $("dock-plane").hidden) return;
     // (the caption first, one line: the canvas takes what is left of the view's height)
     const r = view.r;
-    $("plane-cap").textContent = `${MODELS[r.model ?? (r.kind === 2 ? 3 : 2)]} through ${r.nUsed.toLocaleString()} of ${r.nPatterns.toLocaleString()} patterns  ·  white: bin medians and quartiles  ·  gold: the fit  ·  red: left out`;
+    $("plane-cap").textContent = `${MODELS[r.model ?? (r.kind === 2 ? 3 : 2)]}  ·  ${r.nUsed.toLocaleString()} / ${r.nPatterns.toLocaleString()} patterns  ·  white: bin median, quartiles  ·  gold: fit  ·  red: left out`;
     $("plane-cap").title = "Each panel: a pattern-centre coordinate along the map's rows or columns. Each fit pattern's own value is moved to the map's middle along the other direction (the fit's change that way taken out), so the panel shows the fit's trend along its direction and the patterns' scatter about it. The window holds the bulk of the points; those beyond it are marked on its edge. Above each panel: the fit's change over the map, and the patterns' scatter about it (1.4826 × the median absolute deviation).";
     const canvas = $("plane-canvas");
     const box = canvas.parentElement;

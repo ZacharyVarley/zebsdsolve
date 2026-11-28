@@ -64,7 +64,7 @@ export const FIELDS = {
   ],
   bgstatic: [
     { key: "static_background", label: "static", type: "enum", options: [["none", "none"], ["average", "average"], ["file", "file"]], hint: "Subtract a static background: the average of patterns spread over the whole map, or the image the file stores." },
-    { key: "static_patterns", label: "patterns", type: "int", min: 0, when: (s) => s.static_background === "average", hint: "How many patterns the average is taken over, on a lattice over the map (all of them when the map has fewer). 0: every pattern, up to 65 536. The average's own noise is in every pattern it is subtracted from: Noise below says how it compares with one pattern's." },
+    { key: "static_patterns", label: "patterns", type: "int", min: 0, when: (s) => s.static_background === "average", hint: "How many patterns the average is taken over, on a lattice over the map (all of them when the map has fewer). 0: every pattern, up to 65 536. The average's own noise is in every pattern it is subtracted from: its error below says how it compares with one pattern's." },
   ],
   bgdynamic: [
     { key: "dynamic_background", label: "dynamic", type: "enum", options: ["none", "subtract", "divide"], hint: "Then use a Gaussian-blurred copy of each pattern as its own background." },

@@ -482,8 +482,8 @@ class Solver:
         independent pixels would make them; corr_x, corr_y, the noise's correlation with the next
         pixel along a row (column); range, the means the line was fitted over; quads, used;
         curve (bins, 3): mean, variance, pixels per bin; phases, a list of the same for each
-        phase measured on its own cells (with its index, "phase"). The pattern view "noise"
-        shows each detector pixel's noise against the scan's line."""
+        phase measured on its own cells (with its index, "phase"). pattern(cell, "noise")
+        gives each detector pixel's noise against the scan's line."""
         r = _n.NoiseReport()
         if self._check(self._lib.ze_noise_report(self._e, ctypes.byref(r)), "noise") == 1:
             return None

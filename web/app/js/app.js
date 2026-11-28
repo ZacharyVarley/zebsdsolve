@@ -14,7 +14,11 @@ const $ = (id) => document.getElementById(id);
 const app = $("app");
 const PHASE_COLORS = ["#3b82f6", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#14b8a6", "#ec4899", "#84cc16"];
 const RESULT_KINDS = ["ipf", "ncc", "nmi", "phase", "sweep"];
+// the scan's own maps: the quality the file stores, and the patterns' contrast
+const SCAN_KINDS = ["quality", "contrast"];
 const TABS = ["simulate", "data", "patterns", "geometry", "index"];
+// each step's views on the bench under the map, the first its own to start with
+const BENCH = { simulate: ["master"], data: ["master"], patterns: ["bg", "master"], geometry: ["votes", "plane"], index: ["z", "master"] };
 // settings outside the pattern's own groups that change what the pattern view shows of a
 // pattern indexed on the spot
 const LIVE_KEYS = new Set(["fit_bandwidth", "refine", "refine_iters", "refine_step", "nmi_bins", "phase_by", "scan_x_sign", "scan_y_sign"]);
@@ -27,11 +31,11 @@ const st = {
   scanName: "",
   settings: {},
   cell: -1,            // selected map cell
-  mapKind: "overview",
-  overview: null,      // Current scalar background, in row-major pixel order.
+  mapKind: "quality",  // what the map shows: a scan's map (SCAN_KINDS) or a result's
+  backdrop: "quality", // the scan's map under the results (dimmed), the one last shown
+  overview: null,      // that map's values, row-major
   storedOverview: null,
   calculatedOverview: null,
-  overviewSource: null,
   overviewLoading: false,
   overviewCalculating: false,
   overviewRun: 0,
@@ -40,6 +44,10 @@ const st = {
   fit: null,           // fit patterns { cells, phases, quats, ncc }
   votes: null,         // every grid of the last pattern-centre search
   cmp: { mode: "diff", at: 0.5, exp: null, sim: null, w: 0, h: 0 },  // the third image: difference, or split by a bar
+  simShow: "now",      // the simulation shown: under the centre in use, the file's ("file"), or the two in turn ("flicker")
+  simOn: "now",        // (the one on screen)
+  cellSims: null,      // the selected pattern's simulations and what is drawn from them
+  bench: Object.fromEntries(Object.entries(BENCH).map(([k, v]) => [k, v[0]])),  // each step's view last shown
   pcStart: null,       // where that search started, and the pattern centre the file gave
   pcFile: null,
   geoOpened: null,     // the geometry as the scan was opened
@@ -216,21 +224,14 @@ function selectTab(name) {
   }
   for (const p of $("panels").children) p.hidden = p.dataset.tab !== name;
   $("panels").scrollTop = 0;
-  // the Geometry step is a console for the fits: the dock takes most of the stage there, and
-  // shows a fit (the pattern-centre search, unless it is already on the plane)
   app.dataset.tab = name;
-  if (st.scan) drawMapOverlay();
-  const dockNow = $("dock-kind").querySelector('[aria-pressed="true"]')?.dataset.dock;
-  if (name === "geometry" && votes && !["votes", "plane"].includes(dockNow)) selectDock(st.plane && !st.votes ? "plane" : "votes");
-  // (elsewhere the fits' views give way: the master where the filters are set, z where matches are accepted)
-  if ((name === "patterns" || name === "data") && votes && ["votes", "plane"].includes(dockNow)) selectDock("master");
-  if (name === "index" && votes && ["votes", "plane"].includes(dockNow)) selectDock("z");
-  // the Simulate step: the crystal beside the master, the simulation's when there is one
-  if (name === "simulate" && votes) {
-    if (st.sim) st.masterSrc = -1;
-    selectDock("master");
-    showEnergy();
-  }
+  drawMapOverlay();
+  // the bench under the map holds the step's own views, the one last shown on it
+  for (const b of $("dock-kind").children) b.hidden = !BENCH[name].includes(b.dataset.dock);
+  // (the Simulate step: the crystal beside the master, the simulation's when there is one)
+  if (name === "simulate" && st.sim) st.masterSrc = -1;
+  if (votes) selectDock(name === "geometry" && st.plane && !st.votes ? "plane" : st.bench[name]);
+  if (name === "simulate") showEnergy();
 }
 
 const done = (name, on = true) => { $(`tab-${name}`).dataset.done = on ? "1" : "0"; };
@@ -269,6 +270,7 @@ function afterSettings(keys) {
     showCell();
     showMaster();
   }
+  if (groups.has("bgstatic") || groups.has("resolution")) showBg();
   if (groups.has("roi") || keys.includes("fit_grid")) { st.fit = null; drawMapOverlay(); showRoi(); }
   // the noise measured again on other quads; the static background's numbers follow it and the model
   if (st.scan && (keys.includes("noise_quads") || keys.some((k) => ["static_background", "static_patterns", "noise_a", "noise_b"].includes(k)))) quietNoise(keys.includes("noise_quads"));
@@ -411,7 +413,8 @@ function pixelSource() {
 function showResolution() {
   const s = st.scan;
   const b = st.settings.binning;
-  $("pat-full-box").hidden = b === 1;
+  $("pat-full").disabled = b === 1;
+  $("pat-full-box").dataset.off = b === 1 ? "1" : "0";
   if (!s) return;
   const sel = $("bin-choices");
   const whole = [];
@@ -464,19 +467,14 @@ function acceptText() {
   return s.accept_nmi > 0 ? `NMI ≥ ${s.accept_nmi}` : `z ≥ ${s.accept_z}`;
 }
 
-/** The stages a pattern can be shown at: the averaged one only while patterns are averaged, the
- *  background only while one is subtracted. */
+/** The stages a pattern can be shown at: the averaged one only while patterns are averaged. */
 function showStage() {
   const s = st.settings;
   const sel = $("pat-stage");
-  const bg = sel.querySelector('[value="background"]'), avg = sel.querySelector('[value="averaged"]'), nz = sel.querySelector('[value="noise"]');
-  bg.disabled = s.static_background === "none";
-  bg.textContent = s.static_background === "none" ? "background (none)" : "background";
-  nz.disabled = !st.noise;
-  nz.textContent = st.noise ? "noise" : "noise (no fit)";
+  const avg = sel.querySelector('[value="averaged"]');
   avg.disabled = !s.nlpar;
   avg.textContent = s.nlpar ? "averaged" : "averaged (off)";
-  if ((st.stage === "averaged" && !s.nlpar) || (st.stage === "background" && s.static_background === "none") || (st.stage === "noise" && !st.noise)) st.stage = "filtered";
+  if (st.stage === "averaged" && !s.nlpar) st.stage = "filtered";
   sel.value = st.stage;
   if (!s.nlpar) showKv($("nlpar-readout"), []);
 }
@@ -534,9 +532,8 @@ function afterOpen(roi = null) {
   st.live.clear();
   st.overview = new Float32Array(s.rows * s.cols).fill(NaN);
   st.storedOverview = st.calculatedOverview = null;
-  st.overviewSource = null;
   st.overviewLoading = true;
-  updateOverviewControls();
+  st.cellSims = null;
   st.view = { k: 1, cx: s.cols / 2, cy: s.rows / 2, s: 1 };
   app.dataset.scan = "1";
   $("scan-hint").hidden = true;
@@ -577,7 +574,9 @@ function afterOpen(roi = null) {
   showResolution();
   showStage();
   showGeometry();
-  setMapKind("overview");
+  st.mapKind = st.backdrop = "quality";
+  updateMapKinds();
+  drawMap();
   showRoi();
   drawVotes();
   drawZ();
@@ -585,6 +584,7 @@ function afterOpen(roi = null) {
   drawMapOverlay();
   loadStoredOverview();
   updateEnabled();
+  showBg();
   quietNoise(true);
 }
 
@@ -592,23 +592,21 @@ function invalidateOverview() {
   ++st.overviewRun;
   st.overviewCalculating = false;
   st.overviewLoading = false;
-  updateOverviewControls();
+  updateMapKinds();
 }
 
-function updateOverviewControls() {
-  const selector = $("overview-source");
-  selector.replaceChildren();
-  if (st.storedOverview) selector.add(new Option(st.storedOverview.label, "stored"));
-  else {
-    const empty = new Option("none", "none");
-    empty.disabled = true;
-    selector.add(empty);
-  }
-  selector.add(new Option("pattern contrast", "calculated"));
-  selector.disabled = !st.scan || st.overviewLoading || st.gpuLost;
-  selector.value = st.overviewSource || "none";
-  $("btn-overview").disabled = !st.scan || st.overviewLoading || st.gpuLost;
-  $("btn-overview").textContent = st.overviewCalculating ? "stop" : "calculate contrast";
+/** The map's kinds as able as the scan and the results make them: the file's quality map named
+ *  as the file names it (dimmed when it stores none), the contrast while it is calculated, the
+ *  results' once there are any. */
+function updateMapKinds() {
+  const q = $("map-kind").querySelector('[data-kind="quality"]'), c = $("map-kind").querySelector('[data-kind="contrast"]');
+  const stored = st.storedOverview;
+  q.textContent = stored ? stored.label.toLowerCase() : "quality";
+  q.title = stored ? `${stored.label}, as the file stores it for each pattern` : st.scan && !st.overviewLoading ? "The quality map a file stores (band contrast, image quality): none in this one" : "The quality map the file stores (band contrast, image quality)";
+  q.disabled = !stored || st.gpuLost;
+  c.disabled = !st.scan || st.overviewLoading || st.gpuLost;
+  c.dataset.busy = st.overviewCalculating ? "1" : "0";
+  for (const b of $("map-kind").children) if (RESULT_KINDS.includes(b.dataset.kind)) b.disabled = !st.results;
 }
 
 async function loadStoredOverview() {
@@ -618,9 +616,7 @@ async function loadStoredOverview() {
     if (run !== st.overviewRun || ze !== st.ze) return;
     st.storedOverview = stored;
     if (stored) {
-      st.overview = stored.values;
-      st.overviewSource = "stored";
-      drawMap();
+      setMapKind("quality");
       log(`overview: stored ${stored.label.toLowerCase()}, ${stored.values.length.toLocaleString()} pixels`);
     }
   } catch (e) {
@@ -632,7 +628,7 @@ async function loadStoredOverview() {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       if (run === st.overviewRun && ze === st.ze) {
         st.overviewLoading = false;
-        updateOverviewControls();
+        updateMapKinds();
         if (!st.busy) showCell();
         // a scan that stores no quality map shows its patterns' contrast instead
         if (!st.storedOverview) runOverview();
@@ -641,24 +637,21 @@ async function loadStoredOverview() {
   }
 }
 
-/** The overview: every pattern's contrast, on a lattice of patterns when the map is large (at
- *  most about 40 000 patterns or 1.5 GiB of them). Whole lattice rows are read, each once (a
+/** The contrast map: every pattern's contrast, on a lattice of patterns when the map is large
+ *  (at most about 40 000 patterns or 1.5 GiB of them). Whole lattice rows are read, each once (a
  *  file reads neighbours fastest), every fourth first and then the rows between: the whole map
  *  shows at once and sharpens. It yields to the engine's jobs between pieces. It runs by itself
- *  when the file stores no quality map, and on request when it does. */
+ *  when the file stores no quality map, and when the map's "contrast" is chosen. */
 async function runOverview() {
   if (st.gpuLost) return;
   const run = ++st.overviewRun, ze = st.ze;
   const { rows, cols, patH, patW, pixel } = st.scan;
   const values = new Float32Array(rows * cols).fill(NaN);
   st.calculatedOverview = { label: "contrast (σ)", values };
-  st.overview = values;
-  st.overviewSource = "calculated";
   st.overviewCalculating = true;
-  updateOverviewControls();
-  setMapKind("overview");
+  setMapKind("contrast");
   const current = () => run === st.overviewRun && ze === st.ze;
-  const redraw = () => { if (st.overview === values && (st.mapKind === "overview" || !st.results)) drawMap(); };
+  const redraw = () => { if (st.overview === values && (st.mapKind === "contrast" || !st.results)) drawMap(); };
   const budget = Math.max(1000, Math.min(40000, Math.floor((1.5 * 2 ** 30) / (patH * patW * [1, 2, 4][pixel]))));
   const stride = Math.max(1, Math.ceil(Math.sqrt((rows * cols) / budget)));
   const nr = Math.ceil(rows / stride);
@@ -699,7 +692,7 @@ async function runOverview() {
   } catch (e) {
     if (current()) log(String(e.message || e), true);
   } finally {
-    if (current()) { st.overviewCalculating = false; updateOverviewControls(); }
+    if (current()) { st.overviewCalculating = false; updateMapKinds(); }
   }
 }
 
@@ -722,7 +715,7 @@ function phasesChanged() {
   st.keys.clear();
   done("index", false);
   showPhases();
-  if (st.mapKind !== "overview") setMapKind("overview"); else drawMap();
+  if (!SCAN_KINDS.includes(st.mapKind)) setMapKind(st.backdrop); else drawMap();
   showMaster();
   showAngle();
 }
@@ -1109,26 +1102,37 @@ async function addSimPhase() {
 
 // ── the map ──
 
-/** The map's colouring: an engine map kind, or "ipf" for the axis chosen beside it. The IPF's
- *  axis and key, and the overview's source, stand in the bar while theirs is the map. */
+/** The map's colouring: one of the scan's maps (the file's quality map, the patterns' contrast,
+ *  calculated when first chosen), an engine map kind, or "ipf" for the axis chosen beside it
+ *  (its axis and key stand in the bar while it is the map). A result is drawn over the scan's
+ *  map last shown, dimmed. */
 function setMapKind(kind) {
   if (kind === "ipf") kind = $("ipf-axis").value;
+  if (kind === "contrast" && !st.calculatedOverview) {
+    if (st.scan && !st.overviewLoading) runOverview();
+    return;
+  }
+  if (kind === "quality" && !st.storedOverview) return;
   st.mapKind = kind;
+  if (SCAN_KINDS.includes(kind)) {
+    st.backdrop = kind;
+    st.overview = (kind === "quality" ? st.storedOverview : st.calculatedOverview).values;
+  }
   const ipf = kind.startsWith("ipf");
   for (const b of $("map-kind").children) b.setAttribute("aria-pressed", String(b.dataset.kind === (ipf ? "ipf" : kind)));
   if (ipf) $("ipf-axis").value = kind;
   $("ipf-key").value = st.settings.ipf_colors;
+  updateMapKinds();
   drawMap();
 }
 
 function drawMap() {
-  // (the IPF's axis and key once there are orientations to colour; the overview's source while it is the map)
+  // (the IPF's axis and key once there are orientations to colour)
   $("ipf-opts").hidden = !st.mapKind.startsWith("ipf") || !st.results;
-  $("overview-opts").hidden = st.mapKind !== "overview";
   if (!st.scan) return;
   const { rows, cols } = st.scan;
   const canvas = $("map");
-  const dim = st.mapKind !== "overview" && st.results;
+  const dim = !SCAN_KINDS.includes(st.mapKind) && st.results;
   drawGray(canvas, st.overview, cols, rows);
   if (dim) {
     const ctx = canvas.getContext("2d");
@@ -1157,8 +1161,8 @@ function drawLegend() {
   const chip = (color, t) => { const s = document.createElement("span"); s.className = "chip"; const i = document.createElement("i"); i.style.background = color; s.append(i, t); return s; };
   const bar = () => { const b = document.createElement("span"); b.className = "bar"; return b; };
   if (!st.scan) { box.hidden = true; return; }
-  if (kind === "overview" || !R) {
-    const source = st.overviewSource === "stored" ? st.storedOverview : st.calculatedOverview;
+  if (SCAN_KINDS.includes(kind) || !R) {
+    const source = st.backdrop === "quality" ? st.storedOverview : st.calculatedOverview;
     if (!source) { box.hidden = true; return; }
     box.append(text(source.label), bar());
   } else if (kind === "ncc" || kind === "nmi" || kind === "z") {
@@ -1408,29 +1412,30 @@ async function indexNow(cell) {
   let p = 0;
   for (let k = 1; k < recs.length / 8; k++) if (recs[8 * k + by] > recs[8 * p + by]) p = k;
   const r = recs.subarray(8 * p, 8 * p + 8);
-  const moved = st.results && st.results.phase[cell] >= 0 ? "; the map was indexed under another geometry" : "";
-  const o = { phase: p, q: Array.from(r.subarray(0, 4)), ncc: r[4], nmi: r[5], z: r[7], sweep: null, euler: null, from: `found now, L ${st.settings.fit_bandwidth}${moved}` };
+  const moved = st.results && st.results.phase[cell] >= 0 ? " · the map's under another geometry" : "";
+  const o = { phase: p, q: Array.from(r.subarray(0, 4)), ncc: r[4], nmi: r[5], z: r[7], sweep: null, euler: null, from: `on the spot · L ${st.settings.fit_bandwidth}${moved}` };
   if (st.live.size > 4096) st.live.clear();
   st.live.set(cell, o);
   return o;
 }
 
-/** The selected pattern simulated under the centre in use (its orientation indexed on the spot
- *  and refined, as the pattern pane has it) and under the centre the file gave (indexed and
- *  simulated there by the engine, the geometry in use staying as it is): null while a job runs.
- *  `file` is null when the file gives no centre or it is the one in use. Kept for the cell, the
- *  geometry and the settings. */
-async function centreSims(cell) {
+/** Whether the file gave a pattern centre other than the one in use. */
+function fileCentreDiffers() {
   const g0 = st.geoOpened, now = st.ze.geometry;
-  if (st.busy || !st.ze.phases.length) return null;
-  const key = `${cell} ${now.pc.join()} ${now.planeKind} ${JSON.stringify(st.settings)}`;
-  if (st.pcSims && st.pcSims.key === key) return st.pcSims;
-  const differs = st.pcFile && g0 && (now.planeKind || !now.pc.every((v, i) => Math.abs(v - g0.pc[i]) < 5e-7));
-  const o = await indexNow(cell);
-  const nowSim = await st.ze.simulate(o.phase, [cell], o.q, false);
-  const fileSim = differs ? (await st.ze.cellUnder(cell, g0, st.settings.fit_bandwidth)).sim : null;
-  st.pcSims = { key, now: nowSim, file: fileSim };
-  return st.pcSims;
+  return !!(st.pcFile && g0 && (now.planeKind || !now.pc.every((v, i) => Math.abs(v - g0.pc[i]) < 5e-7)));
+}
+
+/** A cell simulated under the centre the file gave: its orientation found and refined there by
+ *  the engine, the geometry in use staying as it is. Null when the file gives no centre or it is
+ *  the one in use. Kept as the cells indexed on the spot are (until the settings change). */
+async function fileSimOf(cell, full) {
+  if (!fileCentreDiffers()) return null;
+  const key = `file ${cell} ${full ? 1 : 0}`;
+  const hit = st.live.get(key);
+  if (hit) return hit;
+  const u = await st.ze.cellUnder(cell, st.geoOpened, st.settings.fit_bandwidth, full);
+  st.live.set(key, u.sim);
+  return u.sim;
 }
 
 /** The mask the engine scores under (settings mask, mask_radius), for an h × w pattern. */
@@ -1444,63 +1449,46 @@ function scoreMask(h, w) {
   return mask;
 }
 
-/** The comparison's two square images fill the dock's height: its width follows from it. */
-function sizeCompare() {
-  const pair = document.querySelector(".pc-cmp-pair");
-  const side = pair.clientHeight - (pair.querySelector("figcaption")?.offsetHeight || 0);
-  if (side > 60) $("votes-body").style.setProperty("--cmp-w", `${2 * side + 1}px`);
-}
-
-/** The dock's comparison, for the selected pattern: the pattern as it is matched, and beside it
- *  its simulation under the file's centre and under the one in use, in turn (or one held), with
- *  both centres and their scores. */
-async function showPcCompare() {
-  if (st.gpuLost || $("dock-votes").hidden || !st.scan || st.cell < 0 || st.cell >= st.scan.rows * st.scan.cols || st.overviewLoading) return;
-  const run = st.pcRun = (st.pcRun || 0) + 1, cell = st.cell, scan = st.scan;
-  // (another scan, or another call since, makes this one's answer stale)
-  const stale = () => run !== st.pcRun || scan !== st.scan;
-  try {
-    const [h, w] = st.ze.shape(false);
-    const exp = await st.ze.pattern(cell, "filtered", false);
-    if (stale()) return;
-    const mask = scoreMask(h, w);
-    drawGray($("pc-cmp-exp"), exp, w, h, { mask });
-    $("pc-cmp-exp-cap").textContent = `row ${Math.floor(cell / st.scan.cols)}, col ${cell % st.scan.cols} · filtered`;
-    const sims = await centreSims(cell);
-    if (stale()) return;
-    st.pcPair = sims && { ...sims, w, h, mask, nowNcc: nccOf(exp, sims.now, mask), fileNcc: sims.file ? nccOf(exp, sims.file, mask) : null };
-    drawPcCompare();
-  } catch (e) {
-    if (!stale()) log(String(e.message || e), true);
-  }
-}
-
-function drawPcCompare() {
+/** The pattern pane's simulation: under the centre in use, under the file's, or the two in turn
+ *  (with a tag saying which is on); the comparison beside follows the one on screen. The file's
+ *  choices are dimmed while there is no other centre to show. */
+function showSimChoice() {
   clearInterval(st.pcTimer);
-  const c = st.pcPair, canvas = $("pc-cmp-sim"), tag = $("pc-cmp-tag");
-  const show = c && c.file ? st.pcShow || "flicker" : "now";
-  for (const b of $("pc-cmp-show").children) { b.setAttribute("aria-pressed", String(b.dataset.show === show)); b.disabled = !c || (!c.file && b.dataset.show !== "now"); }
-  const g = st.ze.geometry, f4 = (pc) => pc.map((v) => v.toFixed(4).padStart(7)).join(" ");
-  // (each centre's line in the colour of its tag on the simulation)
-  const lines = [["", "              x       y       z     NCC"]];
-  if (st.pcFile) lines.push(["file", `file     ${f4(st.pcFile)}  ${c && c.fileNcc !== null ? c.fileNcc.toFixed(4) : c && !c.file ? c.nowNcc.toFixed(4) : "  …"}`]);
-  lines.push(["now", `current  ${f4(g.pc)}  ${c ? c.nowNcc.toFixed(4) : "  …"}`]);
-  if (c && c.file) { const d = c.nowNcc - c.fileNcc; lines.push(["", `Δ NCC    ${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(4)}`]); }
-  else if (!st.pcFile) lines.push(["", "no PC in the file"]);
-  $("pc-cmp-readout").replaceChildren(...lines.map(([on, text]) => { const d = document.createElement("div"); d.textContent = text; if (on) d.dataset.on = on; return d; }));
-  if (!c) { tag.textContent = ""; $("pc-cmp-cap").textContent = st.busy ? "when the job is done" : ""; return; }
+  const c = st.cellSims, sel = $("pat-sim-show"), tag = $("pat-sim-tag");
+  const other = !!(c && c.file);
+  const why = !st.pcFile ? " (none)" : other || !c ? "" : " (= current)";
+  for (const o of sel.options) if (o.value !== "now") { o.disabled = !other; o.textContent = o.value === "file" ? `file PC${why}` : "flicker"; }
+  const show = other ? st.simShow : "now";
+  sel.value = show;
+  sel.disabled = !c;
+  tag.hidden = !c || show !== "flicker";
+  if (!c) return;
   const one = (which) => {
-    st.pcOn = which;
-    drawGray(canvas, which === "file" ? c.file : c.now, c.w, c.h, { mask: c.mask });
+    st.simOn = which;
+    drawGray($("pat-sim"), which === "file" ? c.file : c.now, c.w, c.h, { mask: c.mask });
     tag.dataset.on = which;
     tag.textContent = which === "file" ? "file PC" : "current PC";
-    $("pc-cmp-cap").textContent = `NCC ${(which === "file" ? c.fileNcc : c.nowNcc).toFixed(4)}${c.file ? (show === "flicker" ? " · click to hold" : " · click to switch") : ""}`;
+    Object.assign(st.cmp, { exp: c.proc, sim: which === "file" ? c.file : c.now, diff: which === "file" ? c.diffFile : c.diffNow, w: c.w, h: c.h, mask: c.mask });
+    drawCompare();
   };
   if (show !== "flicker") { one(show); return; }
-  let file = st.pcOn !== "file";
+  let file = st.simOn !== "file";
   const tick = () => { one(file ? "file" : "now"); file = !file; };
   tick();
   st.pcTimer = setInterval(tick, 700);
+}
+
+/** An image less its mean under the mask, scaled to unit norm there (zero outside): what the NCC compares. */
+function unitUnder(a, mask) {
+  let n = 0, t = 0;
+  for (let i = 0; i < a.length; i++) if (mask[i]) { n++; t += a[i]; }
+  const m = t / Math.max(n, 1);
+  let ss = 0;
+  const out = new Float32Array(a.length);
+  for (let i = 0; i < a.length; i++) if (mask[i]) { out[i] = a[i] - m; ss += out[i] * out[i]; }
+  const k = 1 / Math.sqrt(Math.max(ss, 1e-30));
+  for (let i = 0; i < a.length; i++) out[i] *= k;
+  return out;
 }
 
 function nccOf(a, b, mask) {
@@ -1554,7 +1542,7 @@ async function showCell() {
     showNlpar(exp.nlpar);
     const win = `${2 * s.nlpar_radius + 1} × ${2 * s.nlpar_radius + 1}${s.nlpar_iterations > 1 ? `, ${s.nlpar_iterations} passes` : ""}`;
     // (what the stage's name does not say: the averaging's window)
-    $("pat-exp-cap").textContent = stage === "averaged" ? win : stage === "filtered" && s.nlpar ? `averaged ${win}` : stage === "background" ? (s.static_background === "file" ? "the file's" : `the average of ${st.bgStats ? st.bgStats.taken.toLocaleString() : s.static_patterns || "all"}`) : stage === "noise" ? "variance / line" : "";
+    $("pat-exp-cap").textContent = stage === "averaged" ? win : stage === "filtered" && s.nlpar ? `averaged ${win}` : "";
     const facts = [];
     $("pat-cell").textContent = `row ${Math.floor(cell / cols)}, col ${cell % cols}`;
     $("pat-cell").title = `map cell ${cell}; shown at ${h} × ${w}`;
@@ -1569,19 +1557,20 @@ async function showCell() {
     if (o && o.phase < nPh) {
       const sim = await st.ze.simulate(o.phase, [cell], o.q, full);
       if (run !== st.showRun) return;
-      drawGray($("pat-sim"), sim, w, h, { mask });
-      // difference of the two, each zero-mean and unit-norm under the mask (what the NCC compares)
       const proc = stage === "filtered" ? exp : await st.ze.pattern(cell, "filtered", full);
       if (run !== st.showRun) return;
-      const norm = (a) => { let n = 0, t = 0; for (let i = 0; i < a.length; i++) if (mask[i]) { n++; t += a[i]; } const m = t / n; let ss = 0; const out = new Float32Array(a.length); for (let i = 0; i < a.length; i++) if (mask[i]) { out[i] = a[i] - m; ss += out[i] * out[i]; } const k = 1 / Math.sqrt(Math.max(ss, 1e-30)); for (let i = 0; i < a.length; i++) out[i] *= k; return out; };
-      const a = norm(proc), b = norm(sim);
-      st.cmp.diff = a.map((v, i) => v - b[i]);
-      st.cmp.exp = proc; st.cmp.sim = sim; st.cmp.w = w; st.cmp.h = h; st.cmp.mask = mask;
-      drawCompare();
+      // (and under the file's centre, when it gave another: not while a job runs)
+      const file = st.busy ? null : await fileSimOf(cell, full);
+      if (run !== st.showRun) return;
+      // each against the pattern, zero-mean and unit-norm under the mask (what the NCC compares)
+      const a = unitUnder(proc, mask), b = unitUnder(sim, mask), bf = file ? unitUnder(file, mask) : null;
+      st.cellSims = { w, h, mask, proc, now: sim, file, diffNow: a.map((v, i) => v - b[i]), diffFile: bf ? a.map((v, i) => v - bf[i]) : null };
+      showSimChoice();
       const ph = st.ze.phases[o.phase];
-      $("pat-sim-cap").textContent = `simulated · ${ph.name} · ${o.from}`;
+      $("pat-sim-cap").textContent = nPh > 1 ? ph.name : "";
       if (nPh > 1) facts.push(["phase", ph.name]);
       facts.push(["NCC", nccOf(proc, sim, mask).toFixed(4)]);
+      if (file) facts.push(["NCC file PC", nccOf(proc, file, mask).toFixed(4)]);
       if (o.nmi !== null) {
         facts.push(["NMI", `${o.nmi.toFixed(4)}  (z ${o.z.toFixed(1)})`]);
         if (o.sweep !== null) facts.push(["accepted", o.sweep >= 0 ? (s.sweeps > 1 ? `in sweep ${o.sweep + 1}` : "yes") : ((s.accept_nmi > 0 ? o.nmi < s.accept_nmi : o.z < s.accept_z) ? `no (below ${acceptText()})` : "no (refinement not settled)")]);
@@ -1590,23 +1579,24 @@ async function showCell() {
       const red = st.ze.reduced(o.phase, o.q);
       facts.push(["Bunge (°)", red.euler.map((v) => ((v * 180) / Math.PI).toFixed(2)).join("  ")]);
       facts.push(["quaternion", red.q.map((v) => v.toFixed(4)).join("  ")]);
+      facts.push(["from", o.from]);
     } else {
       for (const id of ["pat-sim", "pat-diff"]) { const c = $(id); c.width = w; c.height = h; c.getContext("2d").clearRect(0, 0, w, h); }
       st.cmp.exp = null;
+      st.cellSims = null;
+      showSimChoice();
       $("pat-wipe").hidden = true;
-      $("pat-sim-cap").textContent = !nPh ? "simulated · add a phase" : st.busy ? "simulated · when the job is done" : "simulated · fit or index to see it";
+      $("pat-sim-cap").textContent = !nPh ? "add a phase" : st.busy ? "after the job" : "fit or index";
     }
-    if (exp.nlpar) facts.push(["averaging", `${(100 * exp.nlpar.left).toFixed(0)} % of the noise left`]);
+    if (exp.nlpar) facts.push(["NLPAR", `${(100 * exp.nlpar.left).toFixed(0)} % of the noise left`]);
     $("pat-facts").replaceChildren(...factRows(facts));
-    // the dock's comparison follows the pattern shown (it starts once this call is done)
-    queueMicrotask(showPcCompare);
   } catch (e) {
     if (run === st.showRun) { status(String(e.message || e), true); log(String(e.message || e), true); }
   }
 }
 
-/** The third image: the difference of the pattern and its simulation, or the two in one frame,
- *  the experimental left of a bar and the simulation right of it. */
+/** The third image: the difference of the pattern and the simulation shown, or the two in one
+ *  frame, the experimental left of a bar and the simulation right of it. */
 function drawCompare() {
   const c = st.cmp;
   const canvas = $("pat-diff"), bar = $("pat-wipe"), well = $("pat-cmp-well");
@@ -1669,7 +1659,6 @@ function drawPc() {
 
 function drawVotes() {
   votes.show(st.votes, { start: st.pcStart, file: st.pcFile });
-  showPcCompare();
 }
 
 async function fitPc() {
@@ -1783,7 +1772,7 @@ async function runIndex() {
     try {
       await st.ze.indexBegin();
       st.resultsGeo = JSON.stringify(st.ze.geometry);
-      if (st.mapKind === "overview") setMapKind("ipf");
+      if (SCAN_KINDS.includes(st.mapKind)) setMapKind("ipf");
       const t0 = performance.now();
       let last = 0, drawMs = 0, visited = 0, sweepStart = t0, s = null;
       for (;;) {
@@ -1827,8 +1816,7 @@ async function runIndex() {
       showSweeps();
       done("index");
       drawMap();
-      // (with no search to show, the dock shows how the matches stand)
-      if (!st.votes) selectDock("z"); else drawZ();
+      selectDock("z");
       updateEnabled();
       const R = st.results;
       let n = 0, sum = 0;
@@ -1882,7 +1870,7 @@ function drawZ() {
   const zs = [];
   let settled = 0;
   if (R) for (let i = 0; i < R.z.length; i++) if (R.phase[i] >= 0) { zs.push(R.z[i]); if (R.sweep[i] >= 0) settled++; }
-  if (!zs.length) { $("z-hint").textContent = "Not indexed yet"; return; }
+  if (!zs.length) { $("z-hint").textContent = "not indexed"; return; }
   // the threshold on z's scale: the calibration's own, or the absolute NMI's place on it
   const t = st.settings.accept_nmi > 0 && st.chance ? (st.settings.accept_nmi - st.chance.median) / st.chance.spread : st.settings.accept_z;
   const [q0, q1] = quantiles(Float32Array.from(zs), 0.002, 0.998);
@@ -1919,21 +1907,26 @@ function drawZ() {
     ctx.fillText(String(z), x(z), H - pad.b + 4);
   }
   const sorted = zs.slice().sort((a, b) => a - b);
-  $("z-hint").textContent = `${zs.length.toLocaleString()} cells · median z ${sorted[sorted.length >> 1].toFixed(1)} · ${accepted.toLocaleString()} (${((100 * accepted) / zs.length).toFixed(1)} %) at or above ${st.settings.accept_nmi > 0 ? `NMI ${st.settings.accept_nmi} (z ${t.toFixed(1)})` : `z ${t}`} · ${settled.toLocaleString()} accepted (settled too)`;
+  $("z-hint").textContent = `cells ${zs.length.toLocaleString()} · median z ${sorted[sorted.length >> 1].toFixed(1)} · ≥ ${st.settings.accept_nmi > 0 ? `NMI ${st.settings.accept_nmi} (z ${t.toFixed(1)})` : `z ${t}`} ${accepted.toLocaleString()} (${((100 * accepted) / zs.length).toFixed(1)} %) · accepted ${settled.toLocaleString()}`;
+  $("z-hint").title = "The indexed cells; the median z; those at or above the threshold (gold); those accepted (at or above it, and settled)";
 }
 
 // ── docks, enabling, files ──
 
+/** Show one of the step's views on the bench (another step's is not shown, nor taken as the
+ *  view to come back to). */
 function selectDock(kind) {
+  const tab = app.dataset.tab || "data";
+  if (!BENCH[tab].includes(kind)) return;
+  st.bench[tab] = kind;
   for (const b of $("dock-kind").children) b.setAttribute("aria-pressed", String(b.dataset.dock === kind));
-  for (const k of ["votes", "plane", "master", "z", "noise"]) $(`dock-${k}`).hidden = k !== kind;
+  for (const k of ["bg", "votes", "plane", "master", "z"]) $(`dock-${k}`).hidden = k !== kind;
   $("dock-meta").textContent = "";
-  $("votes-meta").hidden = kind !== "votes";
   if (kind === "master") showMaster();
-  if (kind === "votes") { sizeCompare(); votes.draw(); showPcCompare(); }
+  if (kind === "votes") votes.draw();
   if (kind === "plane") planeView.draw();
   if (kind === "z") drawZ();
-  if (kind === "noise") drawNoise();
+  if (kind === "bg") showBg();
 }
 
 /** How the master view draws the sphere: a globe, the Lambert squares, the stereographic discs,
@@ -2017,7 +2010,7 @@ function updateEnabled() {
   for (const b of document.querySelectorAll(".needs-results")) b.disabled = !canExport;
   // (an .h5oina is made from the acquisition it was opened from, read again: not after a lost device)
   $("btn-h5oina").disabled = !canExport || st.gpuLost || st.scan?.format !== "Oxford h5oina";
-  for (const b of $("map-kind").children) if (RESULT_KINDS.includes(b.dataset.kind)) b.disabled = !st.results;
+  updateMapKinds();
   $("btn-json").disabled = !st.scan;
   // (the map's own tools wait for a map)
   $("btn-roi").disabled = !st.scan || st.gpuLost;
@@ -2116,37 +2109,74 @@ async function refreshNoise(fit) {
   st.noise = noise;
   st.bgStats = bg;
   showNoise();
-  drawNoise();
-  showStage();
+  showBg();
 }
 
 const noiseFmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toPrecision(3));
 const noiseLine = (a, b) => `${noiseFmt(a)} μ ${b < 0 ? "−" : "+"} ${noiseFmt(Math.abs(b))}`;
 
-/** The noise as name and value rows: as set (when it is), the scan's as measured, each phase's,
- *  and what the static background averages. */
+/** The noise as name and value rows: as set (when it is), the scan's as measured, each phase's;
+ *  and under Background, what the static background averages and its own noise. */
 function showNoise() {
   const r = st.noise, s = st.settings, g = noiseFmt;
   const rows = [];
   if (s && s.noise_a > 0) rows.push(["set", noiseLine(s.noise_a, s.noise_b), "wide"]);
   if (r) {
-    rows.push([s && s.noise_a > 0 ? "fit" : "var", noiseLine(r.a, r.b), "wide"], ["μ", `${g(r.lo)} – ${g(r.hi)}`],
-      ["quads", `${r.used} / ${r.quads}`], ["row σ", g(r.rowSd)], ["col σ", g(r.colSd)], ["corr x", r.corrX.toFixed(3)], ["corr y", r.corrY.toFixed(3)]);
+    rows.push([s && s.noise_a > 0 ? "fit" : "var", noiseLine(r.a, r.b), "wide"], ["μ", `${g(r.lo)} – ${g(r.hi)}`, "wide"],
+      ["row σ", g(r.rowSd)], ["col σ", g(r.colSd)], ["corr x", r.corrX.toFixed(3)], ["corr y", r.corrY.toFixed(3)], ["quads", `${r.used} / ${r.quads}`]);
     const phases = st.ze ? st.ze.phases : [];
     for (const p of r.phases) rows.push([phases[p.phase]?.name || `phase ${p.phase + 1}`, `${noiseLine(p.a, p.b)} · ${p.used} q`, "wide"]);
   }
-  const b = st.bgStats;
-  if (b) rows.push(["static", `${b.taken.toLocaleString()}${b.taken < b.cells ? ` / ${b.cells.toLocaleString()}` : " (all)"}${b.errorRatio > 0 ? ` · ±${(100 * b.errorRatio).toFixed(1)} %` : ""}`, "wide"]);
   showKv($("noise-readout"), rows);
+  const b = st.bgStats;
+  showKv($("bg-readout"), b ? [["averaged", b.taken < b.cells ? `${b.taken.toLocaleString()} of ${b.cells.toLocaleString()}` : `${b.taken.toLocaleString()} (all)`, "wide"], ...(b.errorRatio > 0 ? [["error", `±${(100 * b.errorRatio).toFixed(1)} %`]] : [])] : []);
+}
+
+/** The background view: the static background as it is subtracted, each detector pixel's noise
+ *  against the scan's line, and the noise curve beside them. */
+async function showBg() {
+  if (!st.ze || $("dock-bg").hidden) return;
+  drawNoise();
+  const run = st.bgRun = (st.bgRun || 0) + 1, scan = st.scan;
+  const stale = () => run !== st.bgRun || scan !== st.scan;
+  const blank = (id) => { const c = $(id); c.width = c.height = 1; c.getContext("2d").clearRect(0, 0, 1, 1); };
+  const s = st.settings, b = st.bgStats;
+  if (!scan || st.gpuLost) {
+    blank("bg-static");
+    blank("bg-noise");
+    $("bg-static-cap").textContent = "static background";
+    $("bg-noise-cap").textContent = "noise / line";
+    return;
+  }
+  try {
+    const [h, w] = st.ze.shape(false);
+    if (s.static_background === "none") { blank("bg-static"); $("bg-static-cap").textContent = "static background · none"; }
+    else {
+      const img = await st.ze.pattern(0, "background", false);
+      if (stale()) return;
+      drawGray($("bg-static"), img, w, h);
+      $("bg-static-cap").textContent = s.static_background === "file" ? "static background · the file's" : `static background · ${b ? `${b.taken.toLocaleString()} patterns${b.errorRatio > 0 ? ` · ±${(100 * b.errorRatio).toFixed(1)} %` : ""}` : "average"}`;
+    }
+    if (!st.noise) { blank("bg-noise"); $("bg-noise-cap").textContent = "noise / line · not measured"; }
+    else {
+      const m = await st.ze.pattern(0, "noise", false);
+      if (stale()) return;
+      const [lo, hi] = quantiles(m, 0.01, 0.99);
+      drawHeat($("bg-noise"), m, w, h, lo, hi);
+      $("bg-noise-cap").textContent = `noise / line · ${lo.toFixed(2)} – ${hi.toFixed(2)}`;
+    }
+  } catch (e) {
+    if (!stale() && !st.gpuLost) log(`background view: ${e.message || e}`, true);
+  }
 }
 
 /** The noise as a photon transfer curve: each detector pixel's variance against its mean level,
  *  both logarithmic (the mean linear when it reaches zero). The scan's bins and line; each
  *  phase's; the patterns' variance about the static background (signal and noise, open marks)
- *  and the background's own, that over the patterns averaged (dashed). */
+ *  and the background's own, that over the patterns averaged (dashed); the key in its corner. */
 function drawNoise() {
   const canvas = $("noise-chart");
-  if ($("dock-noise").hidden) return;
+  if ($("dock-bg").hidden) return;
   const well = canvas.parentElement;
   const dpr = window.devicePixelRatio || 1;
   const W = Math.max(50, well.clientWidth), H = Math.max(40, well.clientHeight);
@@ -2157,27 +2187,34 @@ function drawNoise() {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
+  const say = (t) => { ctx.fillStyle = "#66666d"; ctx.font = "11.5px ui-sans-serif, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(t, W / 2, H / 2); };
   const r = st.noise, bg = st.bgStats;
-  if (!r) { $("noise-hint").textContent = st.scan ? "Not measured yet" : "No scan"; return; }
+  if (!r) { say(st.scan ? "noise not measured" : "no scan"); return; }
   const binsOf = (c, least) => {
     const out = [];
     for (let k = 0; k + 2 < c.length; k += 3) if (c[k + 2] >= least && c[k + 1] > 0 && Number.isFinite(c[k])) out.push([c[k], c[k + 1]]);
     return out;
   };
-  const series = [{ pts: binsOf(r.curve, 64), a: r.a, b: r.b, lo: r.lo, hi: r.hi, color: "#d6b064" }];
-  for (const p of r.phases) series.push({ pts: binsOf(p.curve, 64), a: p.a, b: p.b, lo: p.lo, hi: p.hi, color: PHASE_COLORS[p.phase % PHASE_COLORS.length] });
+  const phases = st.ze ? st.ze.phases : [];
+  const series = [{ pts: binsOf(r.curve, 64), a: r.a, b: r.b, lo: r.lo, hi: r.hi, color: "#e6e6e8", name: "scan" }];
+  for (const p of r.phases) series.push({ pts: binsOf(p.curve, 64), a: p.a, b: p.b, lo: p.lo, hi: p.hi, color: PHASE_COLORS[p.phase % PHASE_COLORS.length], name: phases[p.phase]?.name || `phase ${p.phase + 1}` });
   const about = bg ? binsOf(bg.curve, 1) : [];
   const own = about.map(([m, v]) => [m, v / Math.max(bg.taken, 1)]);
   const xs = [...series.flatMap((q) => q.pts.map((p) => p[0])), ...about.map((p) => p[0])];
   const ys = [...series.flatMap((q) => q.pts.map((p) => p[1])), ...about.map((p) => p[1]), ...own.map((p) => p[1])];
-  if (!xs.length) { $("noise-hint").textContent = "Too few pixels measured"; return; }
+  if (!xs.length) { say("too few pixels measured"); return; }
   let x0 = Math.min(...xs), x1 = Math.max(...xs);
   const logX = x0 > 0;
   const fx = logX ? Math.log10 : (v) => v;
   if (!(x1 > x0)) x1 = x0 + 1;
   let y0 = Math.min(...ys), y1 = Math.max(...ys);
   if (!(y1 > y0)) y1 = y0 * 10;
-  const pad = { l: 44, r: 10, t: 10, b: 20 };
+  // the key: each mark and what it is, to the right of the plot
+  const key = series.map((q) => ({ color: q.color, mark: "line", text: q.name, value: noiseLine(q.a, q.b) }));
+  if (about.length) key.push({ color: "#9d9da4", mark: "ring", text: "patterns − static" }, { color: "#9d9da4", mark: "dash", text: "static's noise" });
+  ctx.font = "11px ui-monospace, Consolas, monospace";
+  const kw = Math.max(...key.map((k) => Math.max(ctx.measureText(k.text).width, k.value ? ctx.measureText(k.value).width : 0))) + 34;
+  const pad = { l: 54, r: kw + 20, t: 12, b: 36 };
   const lx0 = fx(x0) - 0.03 * (fx(x1) - fx(x0)), lx1 = fx(x1) + 0.03 * (fx(x1) - fx(x0));
   const ly0 = Math.log10(y0) - 0.1, ly1 = Math.log10(y1) + 0.1;
   const X = (v) => pad.l + ((fx(v) - lx0) / (lx1 - lx0)) * (W - pad.l - pad.r);
@@ -2202,9 +2239,18 @@ function drawNoise() {
   }
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  const xt = logX ? logTicks(lx0, lx1) : (() => { const st_ = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find((d) => (x1 - x0) / d <= 8) || 10000; const o = []; for (let v = Math.ceil(x0 / st_) * st_; v <= x1; v += st_) o.push(v); return o; })();
+  const xt = logX ? logTicks(lx0, lx1) : (() => { const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find((d) => (x1 - x0) / d <= 8) || 10000; const o = []; for (let v = Math.ceil(x0 / step) * step; v <= x1; v += step) o.push(v); return o; })();
   for (const v of xt) ctx.fillText(fmt(v), X(v), H - pad.b + 4);
-  // the static background: the patterns about it (open), its own error (dashed)
+  // the axes' names
+  ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+  ctx.fillText(logX ? "mean level" : "mean level (linear)", pad.l + (W - pad.l - pad.r) / 2, H - pad.b + 18);
+  ctx.save();
+  ctx.translate(12, pad.t + (H - pad.t - pad.b) / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textBaseline = "middle";
+  ctx.fillText("variance", 0, 0);
+  ctx.restore();
+  // the static background: the patterns about it (open), its own noise (dashed)
   if (about.length) {
     ctx.strokeStyle = "#7a7a82";
     for (const [m, v] of about) { ctx.beginPath(); ctx.arc(X(m), Y(v), 2.5, 0, 2 * Math.PI); ctx.stroke(); }
@@ -2232,15 +2278,32 @@ function drawNoise() {
     ctx.stroke();
     for (const [m, v] of q.pts) { ctx.beginPath(); ctx.arc(X(m), Y(v), 2, 0, 2 * Math.PI); ctx.fill(); }
   }
-  ctx.lineWidth = 1;
-  ctx.textAlign = "left";
-  ctx.fillStyle = "#9d9da4";
-  ctx.fillText(`variance${logX ? "" : " (mean linear)"}`, pad.l + 4, pad.t);
-  const parts = [`noise ${noiseLine(r.a, r.b)} (stored levels; ${r.used} quads)`];
-  const phases = st.ze ? st.ze.phases : [];
-  for (const p of r.phases) parts.push(`${phases[p.phase]?.name || `phase ${p.phase + 1}`} ${noiseLine(p.a, p.b)}`);
-  if (bg) parts.push(`○ the patterns about the static background (${bg.taken.toLocaleString()} averaged); dashed, its own noise${bg.errorRatio > 0 ? `: ${(100 * bg.errorRatio).toFixed(1)} % of a pattern's` : ""}`);
-  $("noise-hint").textContent = parts.join(" · ");
+  ctx.font = "11px ui-monospace, Consolas, monospace";
+  const kx = W - kw - 8;
+  let ky = pad.t + 4;
+  key.forEach((k) => {
+    const y = ky + 8, x = kx;
+    ky += k.value ? 34 : 18;
+    ctx.strokeStyle = ctx.fillStyle = k.color;
+    if (k.mark === "line") {
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 18, y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + 9, y, 2, 0, 2 * Math.PI); ctx.fill();
+    } else if (k.mark === "ring") {
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(x + 9, y, 2.5, 0, 2 * Math.PI); ctx.stroke();
+    } else {
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 18, y); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.fillStyle = "#d6d6da";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(k.text, x + 26, y);
+    if (k.value) { ctx.fillStyle = "#9d9da4"; ctx.fillText(k.value, x + 26, y + 15); }
+  });
 }
 
 /** A toy scan from the phases loaded: the engine makes it and hands back its answer. */
@@ -2501,17 +2564,17 @@ async function main() {
 function wireSplits() {
   const stage = $("stage");
   let saved = {};
-  try { saved = JSON.parse(localStorage.getItem("zebsdsolve.layout") || "{}") || {}; } catch { /* no storage: the defaults */ }
+  try { saved = JSON.parse(localStorage.getItem("zebsdsolve.layout.2") || "{}") || {}; } catch { /* no storage: the defaults */ }
   const apply = () => {
-    for (const [prop, v] of [["--dock-h", saved.dock], ["--pat-w", saved.pat], ["--xtal-w", saved.xtal]]) {
+    for (const [prop, v] of [["--bench-h", saved.bench], ["--cell-w", saved.cell], ["--xtal-w", saved.xtal]]) {
       if (v > 0) stage.style.setProperty(prop, `${v}px`); else stage.style.removeProperty(prop);
     }
   };
-  const keep = () => { try { localStorage.setItem("zebsdsolve.layout", JSON.stringify(saved)); } catch { /* not kept */ } };
+  const keep = () => { try { localStorage.setItem("zebsdsolve.layout.2", JSON.stringify(saved)); } catch { /* not kept */ } };
   apply();
   const wire = (el, which, axis) => {
     // (the bar beside the pattern is the bar beside the crystal on the Simulate step)
-    const keyOf = () => (which === "pat" && app.dataset.tab === "simulate" ? "xtal" : which);
+    const keyOf = () => (which === "cell" && app.dataset.tab === "simulate" ? "xtal" : which);
     el.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -2535,8 +2598,8 @@ function wireSplits() {
     });
     el.addEventListener("dblclick", () => { delete saved[keyOf()]; apply(); keep(); });
   };
-  wire($("split-dock"), "dock", "row");
-  wire($("split-pat"), "pat", "col");
+  wire($("split-dock"), "bench", "row");
+  wire($("split-pat"), "cell", "col");
 }
 
 function updateWiring() {
@@ -2609,22 +2672,6 @@ function updateWiring() {
     st.ze.frame = e.target.value === "file" && st.frameFound ? st.frameFound.frame : null;
     showFrame();
   });
-  $("btn-overview").addEventListener("click", () => {
-    if (st.overviewCalculating) { invalidateOverview(); updateOverviewControls(); }
-    else if (st.scan && !st.overviewLoading) runOverview();
-  });
-  $("overview-source").addEventListener("change", (event) => {
-    if (event.target.value === "none") return;
-    if (event.target.value === "calculated" && !st.calculatedOverview) {
-      if (st.scan && !st.overviewLoading) runOverview();
-      return;
-    }
-    const source = event.target.value === "stored" ? st.storedOverview : st.calculatedOverview;
-    if (!source) return;
-    st.overviewSource = event.target.value;
-    st.overview = source.values;
-    setMapKind("overview");
-  });
   $("btn-json").addEventListener("click", () => download(st.scanName.replace(/\.[^.]+$/, "") + ".zebsdsolve.json", projectJson(), "application/json"));
   $("map-kind").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && !b.disabled) setMapKind(b.dataset.kind); });
   $("dock-kind").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) selectDock(b.dataset.dock); });
@@ -2681,12 +2728,12 @@ function updateWiring() {
   $("ipf-key").addEventListener("change", (e) => applySetting("ipf_colors", e.target.value));
   $("pat-live").addEventListener("change", showCell);
   $("pat-cmp").addEventListener("change", (e) => { st.cmp.mode = e.target.value; drawCompare(); });
-  // the comparison in the dock: both centres in turn, or one held; a click on it switches
-  $("pc-cmp-show").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { st.pcShow = b.dataset.show; drawPcCompare(); } });
-  $("pc-cmp-well").addEventListener("click", () => {
-    if (!st.pcPair || !st.pcPair.file) return;
-    st.pcShow = st.pcShow === "file" ? "now" : st.pcShow === "now" ? "file" : st.pcOn === "file" ? "now" : "file";
-    drawPcCompare();
+  // the simulation under either centre, or both in turn; a click on it holds the one on screen, or switches
+  $("pat-sim-show").addEventListener("change", (e) => { st.simShow = e.target.value; showSimChoice(); });
+  $("pat-sim-well").addEventListener("click", () => {
+    if (!st.cellSims || !st.cellSims.file) return;
+    st.simShow = st.simShow === "flicker" ? st.simOn : st.simShow === "file" ? "now" : "file";
+    showSimChoice();
   });
   // the bar between the pattern and its simulation: press or drag anywhere on the image
   {
@@ -2797,7 +2844,7 @@ function updateWiring() {
   // whatever is laid out by hand follows its pane
   new ResizeObserver(() => { if (st.scan) { layoutMap(); drawMapOverlay(); } }).observe(well);
   new ResizeObserver(() => { if (st.scan) { drawPc(); if (st.cmp.mode === "split") drawCompare(); } }).observe($("pats"));
-  new ResizeObserver(() => { if (!$("dock-votes").hidden) { sizeCompare(); votes.draw(); } if (!$("dock-plane").hidden) planeView.draw(); drawZ(); drawNoise(); }).observe(document.querySelector(".dock"));
+  new ResizeObserver(() => { if (!$("dock-votes").hidden) votes.draw(); if (!$("dock-plane").hidden) planeView.draw(); drawZ(); drawNoise(); }).observe(document.querySelector(".dock"));
   new ResizeObserver(() => showEnergy()).observe($("energy"));
 
   // drop files anywhere

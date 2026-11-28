@@ -149,26 +149,27 @@ try {
     `${opened.s.format}, ${opened.s.rows} × ${opened.s.cols}, phase ${opened.phases[0]?.name} (${opened.phases[0]?.pointGroupName})`);
   const pcFile = opened.pc;
 
-  // the example's file stores no quality map, so the overview is its patterns' contrast, by
-  // itself; the steps are tabs
+  // the example's file stores no quality map (its kind dimmed), so the map is its patterns'
+  // contrast, by itself; the steps are tabs
   const seen = await evaluate(`
     for (let i = 0; i < 300 && !/overview:/.test(document.getElementById("log").textContent); i++) await new Promise((r) => setTimeout(r, 100));
     const shown = () => [...document.querySelectorAll("#panels .panel")].filter((p) => !p.hidden).map((p) => p.dataset.tab).join();
     const before = shown();
     document.getElementById("tab-index").click();
     return { overview: (/overview: [^\\n]*/.exec(document.getElementById("log").textContent) || [""])[0], before, after: shown(), done: document.getElementById("tab-data").dataset.done,
-      source: document.getElementById("overview-source").value, stage: document.getElementById("pat-stage").value };`);
-  check("with no stored quality map, the overview reads every pattern", /overview: 4,125 patterns/.test(seen.overview) && seen.source === "calculated" && seen.stage === "filtered", `${seen.overview}; ${seen.source}, the pattern ${seen.stage}`);
+      kind: document.querySelector("#map-kind [aria-pressed=true]").dataset.kind, quality: document.querySelector('#map-kind [data-kind="quality"]').disabled, stage: document.getElementById("pat-stage").value };`);
+  check("with no stored quality map, the map is every pattern's contrast", /overview: 4,125 patterns/.test(seen.overview) && seen.kind === "contrast" && seen.quality && seen.stage === "filtered", `${seen.overview}; ${seen.kind}, the pattern ${seen.stage}`);
   check("the steps are tabs, one panel at a time", seen.before === "data" && seen.after === "index" && seen.done === "1", `${seen.before} → ${seen.after}`);
 
   // before anything is fitted or indexed, the selected pattern is indexed on the spot
   const now = await evaluate(`
-    for (let i = 0; i < 200 && !/found now/.test(document.getElementById("pat-sim-cap").textContent); i++) await new Promise((r) => setTimeout(r, 100));
-    return { cap: document.getElementById("pat-sim-cap").textContent, facts: document.getElementById("pat-facts").textContent, sim: document.getElementById("pat-sim").width };`);
-  check("a pattern nothing has indexed is indexed on the spot", /found now/.test(now.cap) && /NCC0\.\d+/.test(now.facts) && now.sim === 60, `${now.cap}; ${now.facts.slice(0, 40)}`);
+    for (let i = 0; i < 200 && !/on the spot/.test(document.getElementById("pat-facts").textContent); i++) await new Promise((r) => setTimeout(r, 100));
+    return { facts: document.getElementById("pat-facts").textContent, sim: document.getElementById("pat-sim").width };`);
+  check("a pattern nothing has indexed is indexed on the spot", /fromon the spot · L \d+/.test(now.facts) && /NCC0\.\d+/.test(now.facts) && now.sim === 60, now.facts);
 
   // the fits, from a wrong pattern centre
   const fits = await evaluate(`
+    document.getElementById("tab-geometry").click();
     window.ze.setGeometry({ pc: [0.50, 0.30, 0.55] });
     let t0 = performance.now();
     ${job("btn-fit-pc")}
@@ -251,30 +252,24 @@ try {
     auto.split = { shown: !wipe.hidden, moved: Math.abs(wipe.getBoundingClientRect().left - wipe0) > 5, cap: cmpSel.value };
     cmpSel.value = "diff";
     cmpSel.dispatchEvent(new Event("change"));
-    // the static background, shown where the pattern is: the file's, the same for every cell
-    const stageSel = document.getElementById("pat-stage");
-    const pexp = document.getElementById("pat-exp");
-    const inkOf = (c) => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i]) | 0; return h; };
+    // the static background, in the Patterns step's background view: the file's, then none
+    document.getElementById("tab-patterns").click();
+    document.querySelector('#dock-kind [data-dock="bg"]').click();
+    const bgc = document.getElementById("bg-static"), bgCap = () => document.getElementById("bg-static-cap").textContent;
     const sb = document.querySelector('.fields[data-group="bgstatic"] select');
     const sb0 = sb.value;
     sb.value = "file";
     sb.dispatchEvent(new Event("change"));
-    await new Promise((r) => setTimeout(r, 100));
-    stageSel.value = "stored";
-    stageSel.dispatchEvent(new Event("change"));
-    await new Promise((r) => setTimeout(r, 500));
-    const storedInk = inkOf(pexp);
-    stageSel.value = "background";
-    stageSel.dispatchEvent(new Event("change"));
-    await new Promise((r) => setTimeout(r, 500));
-    auto.background = { other: inkOf(pexp) !== storedInk, cap: document.getElementById("pat-exp-cap").textContent, offWhenNone: false };
+    for (let i = 0; i < 100 && !/the file's/.test(bgCap()); i++) await new Promise((r) => setTimeout(r, 50));
+    auto.background = { cap: bgCap(), drawn: bgc.width > 1 };
     sb.value = "none";
     sb.dispatchEvent(new Event("change"));
-    await new Promise((r) => setTimeout(r, 300));
-    auto.background.offWhenNone = stageSel.querySelector('[value="background"]').disabled && stageSel.value === "filtered";
+    for (let i = 0; i < 100 && !/none/.test(bgCap()); i++) await new Promise((r) => setTimeout(r, 50));
+    auto.background.none = /none/.test(bgCap()) && bgc.width === 1;
     sb.value = sb0;
     sb.dispatchEvent(new Event("change"));
     await new Promise((r) => setTimeout(r, 100));
+    document.getElementById("tab-geometry").click();
     // the region of interest, drawn on the map with its tool, and cleared
     document.getElementById("btn-roi").click();
     const mapc = document.getElementById("map"), mr = mapc.getBoundingClientRect();
@@ -317,34 +312,37 @@ try {
   check("the slices follow the pattern centre a fit moves", fits.follow.following && off < 0.006,
     `after Fit plane: cross-hair ${fits.follow.cross.join(" ")} in grid ${fits.follow.grid}, ${off.toFixed(4)} from the pattern centre`);
   check("Fit plane fits the plane of source points and shows it", err(fits.plane.pc) < 0.004 && fits.plane.kind === 1 && fits.plane.shown && fits.plane.points > 100 && fits.plane.readout.model === "affine" && /^[\d,]+ \/ [\d,]+$/.test(fits.plane.readout.used)
-    && /^[+−][\d.]+° ± [\d.]+°$/.test(fits.plane.readout.tilt) && /^[\d.]+ [\d.]+ [\d.]+$/.test(fits.plane.readout.scatter) && fits.plane.said === "affine plane" && /affine plane through/.test(fits.plane.cap),
+    && /^[+−][\d.]+° ± [\d.]+°$/.test(fits.plane.readout.tilt) && /^[\d.]+ [\d.]+ [\d.]+$/.test(fits.plane.readout.scatter) && fits.plane.said === "affine plane" && /^affine plane\s+·\s+[\d,]+ \/ [\d,]+ patterns/.test(fits.plane.cap),
     `${fits.plane.pc.map((v) => v.toFixed(5)).join(" ")} (${err(fits.plane.pc).toFixed(5)} from kikuchipy's) in ${fits.plane.s.toFixed(2)} s; ${fits.plane.points} points; ${["model", "used", "NCC", "tilt"].map((k) => `${k} ${fits.plane.readout[k]}`).join("; ")}`);
-  // the pattern centre the file gave beside the fitted one, and in the dock the selected pattern
-  // beside its simulations under the two in turn (a click switches); the geometry in use stays
+  // the pattern centre the file gave beside the fitted one, and in the pattern pane the
+  // simulation under either or the two in turn (a click on it holds one, then switches); the
+  // geometry in use stays
   const flick = await evaluate(`
     document.getElementById("tab-geometry").click();
-    document.querySelector('#dock-kind [data-dock="votes"]').click();
     const before = window.ze.geometry.pc.join();
-    const tag = () => document.getElementById("pc-cmp-tag").textContent;
+    const sel = document.getElementById("pat-sim-show"), tagEl = document.getElementById("pat-sim-tag");
+    const pick = (v) => { sel.value = v; sel.dispatchEvent(new Event("change")); };
+    pick("flicker");
+    const tag = () => (tagEl.hidden ? "" : tagEl.textContent);
     const said = new Set();
     for (let i = 0; i < 300 && said.size < 2; i++) {
       if (tag()) said.add(tag());
       await new Promise((r) => setTimeout(r, 100));
     }
-    document.querySelector('#pc-cmp-show [data-show="file"]').click();
-    const held = tag();
+    document.getElementById("pat-sim-well").click();
+    const held = sel.value, heldTag = tagEl.hidden;
     await new Promise((r) => setTimeout(r, 900));
-    const still = tag();
-    document.getElementById("pc-cmp-well").click();
-    const switched = tag();
-    document.querySelector('#pc-cmp-show [data-show="flicker"]').click();
+    const still = sel.value;
+    document.getElementById("pat-sim-well").click();
+    const switched = sel.value;
+    const facts = document.getElementById("pat-facts").textContent;
+    pick("now");
     document.getElementById("tab-data").click();
-    return { said: [...said], table: document.getElementById("pc-grid").innerText, readout: [...document.getElementById("pc-cmp-readout").children].map((d) => d.textContent).join("\\n"),
-      same: window.ze.geometry.pc.join() === before, hold: held === "file PC" && still === held && switched === "current PC",
-      exp: document.getElementById("pc-cmp-exp").width };`);
-  check("the file's pattern centre and the fitted one side by side, and the pattern beside its simulations under the two", /file/.test(flick.table) && /current/.test(flick.table) && /Δ/.test(flick.table)
-    && flick.said.length === 2 && flick.hold && flick.same && flick.exp > 1 && /Δ NCC\s+[+−][\d.]+/.test(flick.readout),
-    `${flick.said.join(" / ")}; ${flick.readout.split("\n").slice(1).join("; ")}`);
+    return { said: [...said], table: document.getElementById("pc-grid").innerText, facts, same: window.ze.geometry.pc.join() === before,
+      hold: (held === "file" || held === "now") && heldTag && still === held && switched === (held === "file" ? "now" : "file") };`);
+  check("the file's pattern centre and the fitted one side by side, and the pattern's simulation under either", /file/.test(flick.table) && /current/.test(flick.table) && /Δ/.test(flick.table)
+    && flick.said.length === 2 && flick.hold && flick.same && /NCC0\.\d+NCC file PC0\.\d+/.test(flick.facts),
+    `${flick.said.join(" / ")}; ${flick.facts.slice(0, 60)}`);
 
   // (the scan's file gives the detector's pixel: 70 µm binned by 8)
   const autoSaid = fits.auto.readout;
@@ -355,7 +353,7 @@ try {
     `${fits.auto.pixel.said}; cleared: ${fits.auto.pixel.cleared} µm`);
   check("the pattern centre's volume can be rotated", fits.auto.volume.lit > 200 && fits.auto.volume.rotated, `${fits.auto.volume.lit} pixels lit; a drag redraws it`);
   check("the pattern and its simulation split by a bar", fits.auto.split.shown && fits.auto.split.moved && fits.auto.split.cap === "split", fits.auto.split.cap);
-  check("the static background shows where the pattern does (and is off when none is subtracted)", fits.auto.background.other && /file/.test(fits.auto.background.cap) && fits.auto.background.offWhenNone, fits.auto.background.cap);
+  check("the static background shows in the background view (and none when none is subtracted)", fits.auto.background.drawn && /static background · the file's/.test(fits.auto.background.cap) && fits.auto.background.none, fits.auto.background.cap);
   check("the region of interest is drawn on the map, and cleared", fits.auto.roi.w > 5 && fits.auto.roi.h > 5 && fits.auto.roi.toolOff && /region \d+ × \d+/.test(fits.auto.roi.said) && fits.auto.roi.cleared, fits.auto.roi.said);
 
   // index, against the orientations kikuchipy refined
@@ -515,9 +513,7 @@ try {
     document.getElementById("tab-patterns").click();
     ${job("btn-noise")}
     const s = window.ze.settings;
-    const kv = [...document.querySelectorAll("#noise-readout dt")].map((d) => d.textContent).join(" ");
-    const sel = document.getElementById("pat-stage");
-    const offered = !sel.querySelector('[value="noise"]').disabled;
+    const kv = [...document.querySelectorAll("#noise-readout dt, #bg-readout dt")].map((d) => d.textContent).join(" ");
     const box = document.querySelector('.field[data-key="anscombe"] input');
     box.checked = true;
     box.dispatchEvent(new Event("change", { bubbles: true }));
@@ -527,19 +523,25 @@ try {
     box.checked = false;
     box.dispatchEvent(new Event("change", { bubbles: true }));
     await new Promise((r) => setTimeout(r, 300));
-    // the dock draws it, with the static background's numbers; the master's smoothing says
-    // what it is
-    document.querySelector('[data-dock="noise"]').click();
-    const chart = document.getElementById("noise-hint").textContent;
+    // the background view draws it beside the static background and each pixel's noise against
+    // its line; the master's smoothing says what it is
+    document.querySelector('#dock-kind [data-dock="bg"]').click();
+    const noiseCap = () => document.getElementById("bg-noise-cap").textContent;
+    for (let i = 0; i < 100 && !/–/.test(noiseCap()); i++) await new Promise((r) => setTimeout(r, 100));
+    const chart = document.getElementById("noise-chart");
+    const cd = chart.getContext("2d").getImageData(0, 0, chart.width, chart.height).data;
+    let lit = 0;
+    for (let i = 0; i < cd.length; i += 4) if (cd[i] + cd[i + 1] + cd[i + 2] > 300) lit++;
+    const view = { noise: noiseCap(), still: document.getElementById("bg-static-cap").textContent, map: document.getElementById("bg-noise").width, lit };
     const smooth = [...document.querySelectorAll("#angle-readout dt")].map((d) => d.textContent).join(" ");
     const n = window.ze.noise;
-    return { a: n.a, b: n.b, set: s.noise_a, kv, offered, on, finite: pat.every(Number.isFinite), off: !window.ze.settings.anscombe, chart, smooth };`);
+    return { a: n.a, b: n.b, set: s.noise_a, kv, on, finite: pat.every(Number.isFinite), off: !window.ze.settings.anscombe, view, smooth };`);
   check("the noise is measured from the scan and the patterns read through the Anscombe transform",
-    Math.abs(noise.a - 1) < 0.1 && Math.abs(noise.b) < 1 && noise.set === 0 && /var/.test(noise.kv) && /row σ/.test(noise.kv) && /static/.test(noise.kv) && noise.offered && noise.on && noise.finite && noise.off,
+    Math.abs(noise.a - 1) < 0.1 && Math.abs(noise.b) < 1 && noise.set === 0 && /var/.test(noise.kv) && /row σ/.test(noise.kv) && /averaged/.test(noise.kv) && noise.on && noise.finite && noise.off,
     `variance ${noise.a} × mean + ${noise.b} (counted electrons: 1 and 0), the setting left at ${noise.set}; ${noise.kv}`);
-  check("the noise is drawn, and the master's smoothing says what it is",
-    /noise .*μ/.test(noise.chart) && /static background/.test(noise.chart) && /footprint/.test(noise.smooth) && /levels/.test(noise.smooth),
-    `${noise.chart}; ${noise.smooth}`);
+  check("the noise is drawn beside the static background, and the master's smoothing says what it is",
+    /^noise \/ line · [\d.]+ – [\d.]+$/.test(noise.view.noise) && /^static background · [\d,]+ patterns/.test(noise.view.still) && noise.view.map > 1 && noise.view.lit > 100 && /footprint/.test(noise.smooth) && /levels/.test(noise.smooth),
+    `${noise.view.still}; ${noise.view.noise}; ${noise.view.lit} pixels of the curve; ${noise.smooth}`);
   // back to the example for what follows
   await evaluate(`${job("btn-example")} return 1;`);
   await evaluate(`${job("btn-index")} return 1;`);
@@ -652,8 +654,8 @@ try {
   // the pattern view follows the map
   const view = await evaluate(`
     for (let i = 0; i < 100 && !/NCC/.test(document.getElementById("pat-facts").textContent); i++) await new Promise((r) => setTimeout(r, 100));
-    return { facts: document.getElementById("pat-facts").textContent, sim: document.getElementById("pat-sim").width, cap: document.getElementById("pat-sim-cap").textContent };`);
-  check("the selected pattern shows its simulation", /NCC/.test(view.facts) && view.sim === 60 && /indexed/.test(view.cap), view.cap);
+    return { facts: document.getElementById("pat-facts").textContent, sim: document.getElementById("pat-sim").width };`);
+  check("the selected pattern shows its simulation", /NCC/.test(view.facts) && view.sim === 60 && /fromindexed/.test(view.facts), view.facts);
 
   // a project file dropped on the window brings its settings and geometry back
   const proj = await evaluate(`
