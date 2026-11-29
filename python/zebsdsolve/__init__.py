@@ -37,7 +37,7 @@ LAUE = {1: "-1", 2: "2/m", 3: "mmm", 4: "4/m", 5: "4/mmm", 6: "-3", 7: "-3m", 8:
 # What the geometry's plane of source points is (`fit_plane`).
 PLANE_KINDS = ("none", "affine", "projective")
 PLANE_MODELS = ("centre", "line", "affine", "projective")
-METHODS = ("spherical", "dictionary", "pca")
+METHODS = ("spherical", "dictionary", "pca", "2dtpca")
 MAPS = {"ipf_x": 0, "ipf_y": 1, "ipf_z": 2, "ncc": 3, "nmi": 4, "phase": 5, "z": 6, "sweep": 7}
 
 

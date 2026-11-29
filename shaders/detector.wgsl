@@ -8,7 +8,7 @@
 //
 //   project       simulated patterns
 //   project_dict  simulated patterns of dictionary orientations at one detector position
-//   project_cell  the same, each the average over its cell of the grid
+//   project_antialias  the same, each the mean of 3 × 3 × 3 simulations over its grid step
 //   seed          items with the orientations a search found (spherical peaks or dictionary hits)
 //   decoy         items with random orientations, for what mutual information chance gives
 //   sums          per item, the sums from which the host (plane fit) and refine_step build the
@@ -97,8 +97,8 @@ struct DetP {
 @group(0) @binding(20) var<storage, read> dict_hit: array<u32>;
 @group(0) @binding(21) var<storage, read> mgrad: array<vec4<f32>>;
 // per dictionary entry: its orientation's change over a third of a grid step along each
-// cubochoric axis (project_cell)
-@group(0) @binding(22) var<storage, read> dict_cell: array<vec4<f32>>;
+// cubochoric axis, the cubochoric map's Jacobian times that third (project_antialias)
+@group(0) @binding(22) var<storage, read> dict_jac: array<vec4<f32>>;
 
 fn in_mask(row: f32, col: f32) -> bool {
     let dr = row - dp.mask.x;
@@ -315,13 +315,14 @@ fn project_dict(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
     sims[tid] = master_at(qrot(dict_q[dp.dict0 + tid / hw], normalize(u)), level_of(row, col));
 }
 
-// A dictionary entry as the average of its grid cell: the simulations at 27 orientations, the
-// entry's own and those a third of a grid step from it along each cubochoric axis and their
-// combinations (q + Σ s_a J_a with s_a ∈ {−1, 0, 1}, J_a the step's third along axis a). A
-// pattern's true orientation lies anywhere in the cell; the average is the template that
-// correlates best with it on the whole.
+// A dictionary entry anti-aliased in orientation: the mean of the simulations at 27
+// orientations, the entry's own and those a third of a grid step from it along each cubochoric
+// axis and their combinations (q + Σ s_a J_a with s_a ∈ {−1, 0, 1}, J_a the step's third along
+// axis a), a box filter over the step before the grid samples. A pattern's true orientation
+// lies anywhere within the step; the mean is the template that correlates best with it on the
+// whole.
 @compute @workgroup_size(256)
-fn project_cell(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+fn project_antialias(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     let tid = flat_id(wid, lid, dp.grid_x, 256u);
     let hw = dp.pat_h * dp.pat_w;
     if (tid >= dp.n_items * hw) { return; }
@@ -332,9 +333,9 @@ fn project_cell(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
     let l = level_of(row, col);
     let e = dp.dict0 + tid / hw;
     let q = dict_q[e];
-    let j0 = dict_cell[e * 3u];
-    let j1 = dict_cell[e * 3u + 1u];
-    let j2 = dict_cell[e * 3u + 2u];
+    let j0 = dict_jac[e * 3u];
+    let j1 = dict_jac[e * 3u + 1u];
+    let j2 = dict_jac[e * 3u + 2u];
     var acc = 0.0;
     for (var a = -1; a <= 1; a = a + 1) {
         for (var b = -1; b <= 1; b = b + 1) {

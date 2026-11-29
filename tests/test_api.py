@@ -235,12 +235,35 @@ def main():
     # sample of 8192 of its entries
     held = [float(v) for v in __import__("re").findall(r"components: (\d+) hold ([\d.]+) %", learned[0])[0]] if learned else [0, 0]
     check("the components kept are those that hold the dictionary", 16 <= held[0] <= 1024 and (held[1] >= 98 or held[0] == 1024) and "from 8192 of" in learned[0], learned[0] if learned else "")
-    # entries at their orientations alone (not their cells' averages) index too
-    s.configure(dict_cell_average=False)
+    # entries at their orientations alone (not anti-aliased) index too
+    s.configure(dict_antialias=False)
     rq = s.index()
     disq = np.degrees(s.disorientation(rq["quaternions"].reshape(-1, 4), q_true))
     check("a dictionary of entries at their orientations alone recovers them", np.median(disq) < 0.2 and (disq < 1).mean() > 0.9, f"median {np.median(disq):.3f}°, within 1°: {100 * (disq < 1).mean():.0f} %")
-    s.configure(method="spherical", dict_cell_average=True)
+    s.configure(dict_antialias=True)
+
+    # 2DTPCA: the components along the patterns' width and then along those, learned from a
+    # sample of 512 entries
+    s.configure(method="2dtpca", dict_grid=50)
+    rt = s.index()
+    dist = np.degrees(s.disorientation(rt["quaternions"].reshape(-1, 4), q_true))
+    learned = [e["text"] for e in s.events() if e["kind"] == "log" and "2DTPCA" in e["text"]]
+    check("2DTPCA's components recover them too", np.median(dist) < 0.2 and (dist < 1).mean() > 0.9 and len(learned) == 1 and "from 512 of" in learned[0],
+          f"median {np.median(dist):.3f}°, within 1°: {100 * (dist < 1).mean():.0f} %; {learned[0] if learned else ''}")
+    rt2 = s.index()
+    check("2DTPCA's components are learned once", not any("2DTPCA" in e["text"] for e in s.events() if e["kind"] == "log") and np.allclose(rt2["quaternions"], rt["quaternions"], atol=1e-5))
+    # with every coefficient (k = 30 of 30 rows, p = 30 of 30 columns) each stage keeps the
+    # patterns whole: the inner products are the pixels', and the best entries the plain
+    # dictionary's
+    s.configure(binning=2, refine=False, dict_grid=20, pca_components=900)
+    rt = s.index()
+    whole = [e["text"] for e in s.events() if e["kind"] == "log" and "2DTPCA" in e["text"]]
+    s.configure(method="dictionary")
+    rd = s.index()
+    same = np.degrees(s.disorientation(rt["quaternions"].reshape(-1, 4), rd["quaternions"].reshape(-1, 4))) < 1e-3
+    check("2DTPCA with every coefficient finds the plain dictionary's entries", same.mean() > 0.98 and whole and "30 × 30 = 900" in whole[0] and "hold 100.0 %" in whole[0],
+          f"{100 * same.mean():.1f} % the same; {whole[0] if whole else ''}")
+    s.configure(method="spherical", binning=1, refine=True, pca_components=0)
 
     # the static background as the patterns' own average: random orientations average flat
     s.configure(static_background="average")
@@ -1006,9 +1029,9 @@ def main():
           f"read noise added: {nzw['a']:.4f} × mean + {nzw['b']:.1f}; accepted {100 * accepted[False]:.1f} % unweighted, {100 * accepted[True]:.1f} % weighed (weights {lit.min():.2f} … {lit.max():.2f})")
 
     # the dictionary's components against the spherical correlation on the nickel scan with read
-    # noise of 14 levels added (CLAHE on): as many components as hold the dictionary, each entry
-    # its cell's average, find what the correlation finds; 256 components, or entries at their
-    # orientations alone, lose matches to the noise
+    # noise of 14 levels added (CLAHE on): as many components as hold the dictionary, its entries
+    # anti-aliased, find what the correlation finds, by PCA or by 2DTPCA (from 512 entries); 256
+    # components, or entries at their orientations alone, lose matches to the noise
     noisy = np.stack([s.pattern(c, processed=False) for c in range(4125)])
     noisy = (noisy + np.random.default_rng(14).normal(0, 14, noisy.shape)).astype(np.float32)
     w = ze.Solver()
@@ -1017,12 +1040,12 @@ def main():
     w.set_geometry(pc=g["pc"], sample_tilt_deg=g["sample_tilt_deg"], detector_tilt_deg=g["detector_tilt_deg"], px_um=0)
     w.configure(clahe=True)
     within = {}
-    for label, cfg in [("spherical", dict(method="spherical")), ("pca", dict(method="pca")), ("256", dict(method="pca", pca_components=256)), ("point", dict(method="pca", pca_components=0, dict_cell_average=False))]:
+    for label, cfg in [("spherical", dict(method="spherical")), ("pca", dict(method="pca")), ("2dtpca", dict(method="2dtpca")), ("256", dict(method="pca", pca_components=256)), ("point", dict(method="pca", pca_components=0, dict_antialias=False))]:
         w.configure(**cfg)
         dn = np.degrees(w.disorientation(w.index()["quaternions"].reshape(-1, 4), q_ref))
         within[label] = float((dn < 1).mean())
     w.close()
-    check("the dictionary's components find under noise what the correlation finds", within["pca"] > within["spherical"] - 0.02 and within["256"] < within["pca"] - 0.2 and within["point"] < within["pca"] - 0.02,
+    check("the dictionary's components find under noise what the correlation finds", within["pca"] > within["spherical"] - 0.02 and within["2dtpca"] > within["spherical"] - 0.02 and within["256"] < within["pca"] - 0.2 and within["point"] < within["pca"] - 0.02,
           "within 1° of kikuchipy's: " + ", ".join(f"{k} {100 * v:.1f} %" for k, v in within.items()))
 
     # a region of interest, then the fits from a wrong pattern centre

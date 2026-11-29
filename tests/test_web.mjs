@@ -488,7 +488,7 @@ try {
     const inMore = more.contains(document.getElementById("btn-h5oina")) && more.contains(document.getElementById("btn-json"));
     const shown = () => [...document.querySelectorAll('.fields[data-group="index"] .field')].filter((f) => !f.hidden).map((f) => f.dataset.key).join();
     const pick = async (v) => { const sel = document.querySelector('.field[data-key="method"] select'); sel.value = v; sel.dispatchEvent(new Event("change")); await new Promise((r) => setTimeout(r, 200)); return shown(); };
-    const methods = { spherical: shown(), dictionary: await pick("dictionary"), pca: await pick("pca") };
+    const methods = { spherical: shown(), dictionary: await pick("dictionary"), pca: await pick("pca"), tpca: await pick("2dtpca") };
     await pick("spherical");
     const adv = document.getElementById("index-advanced");
     return { order, bars, inMore, moreHidden: more.hidden, methods, sweepsInAdvanced: adv.contains(document.querySelector('.field[data-key="sweeps"]')),
@@ -496,7 +496,7 @@ try {
       noKeySection: ![...document.querySelectorAll(".sub > summary")].some((s) => s.textContent.trim() === "IPF key"), method: window.ze.settings.method };`);
   check("the menus and the method's parameters are where they belong",
     ui.order[0] === "file-menu" && ui.order[1] === "brand" && ui.bars && ui.inMore && ui.moreHidden
-    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_cell_average" && ui.methods.pca === "method,dict_grid,dict_cell_average,pca_components,pca_epochs"
+    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_antialias" && ui.methods.pca === "method,dict_grid,dict_antialias,pca_components,pca_epochs" && ui.methods.tpca === "method,dict_grid,dict_antialias,pca_components,tpca_sample"
     && ui.sweepsInAdvanced && ui.noSweepsSection && ui.noKeySection && ui.method === "spherical", JSON.stringify(ui));
   // another colouring from the Index tab: the map and its key follow it
   const keyed = await evaluate(`
@@ -667,7 +667,13 @@ try {
   const mix = await again();
   check("dictionary components first, the correlation for the rest", mix.median < 0.6 && mix.within3 > 0.965 && mix.bySweep[0] > 3300 && mix.bySweep[1] > 0,
     `median ${mix.median.toFixed(3)}°, within 3°: ${(100 * mix.within3).toFixed(1)} %, accepted by the components: ${mix.bySweep[0]}, by the correlation: ${mix.bySweep[1]}, never: ${mix.bySweep[-1] || 0}`);
-  await evaluate(`${setField("sweeps", 1)} return 1;`);
+  // the same with 2DTPCA's components first: the plan names it, and it indexes
+  await evaluate(`${setField("sweep_method", "2dtpca")} return 1;`);
+  const mixt = await again();
+  const plan = await evaluate(`return window.ze.sweepPlan.map((p) => p.method).join();`);
+  check("2DTPCA's components first, the correlation for the rest", plan === "2dtpca,spherical" && mixt.median < 0.6 && mixt.within3 > 0.965 && mixt.bySweep[0] > 3300,
+    `plan ${plan}; median ${mixt.median.toFixed(3)}°, within 3°: ${(100 * mixt.within3).toFixed(1)} %, accepted by the components: ${mixt.bySweep[0]}, by the correlation: ${mixt.bySweep[1]}`);
+  await evaluate(`${setField("sweeps", 1)} ${setField("sweep_method", "same")} return 1;`);
 
   // the map zooms in about the pointer and never out past the whole map
   const zoom = await evaluate(`

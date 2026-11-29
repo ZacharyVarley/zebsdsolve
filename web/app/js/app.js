@@ -243,7 +243,7 @@ const done = (name, on = true) => { $(`tab-${name}`).dataset.done = on ? "1" : "
 let fields = null;
 let votes = null;
 let planeView = null;
-const METHOD_NAMES = { spherical: "spherical", dictionary: "dictionary", pca: "dictionary components" };
+const METHOD_NAMES = { spherical: "spherical", dictionary: "dictionary", pca: "dictionary PCA", "2dtpca": "2DTPCA" };
 const sweepLabel = (p) => (p.method === "spherical" ? `spherical ${p.bandwidth}` : `${METHOD_NAMES[p.method]} ${p.dictGrid}`);
 
 async function applySetting(key, value) {

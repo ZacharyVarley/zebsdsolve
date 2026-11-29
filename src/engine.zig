@@ -34,6 +34,7 @@ const reduce = @import("reduce.zig");
 const spherical = @import("spherical.zig");
 const detector = @import("detector.zig");
 const pca_mod = @import("pca.zig");
+const tpca_mod = @import("tpca.zig");
 const nlpar_mod = @import("nlpar.zig");
 const crystal_mod = @import("sim/crystal.zig");
 const simulate_mod = @import("simulate.zig");
@@ -110,13 +111,16 @@ pub const IndexStatus = extern struct {
 
 /// What a phase's dictionary components were learned for, and how many were kept.
 const PcaKey = struct {
+    /// pca or 2dtpca, and the entries learned from
+    method: settings_mod.Method = .pca,
+    sample: u32 = 0,
     grid: u32,
     /// components learned; kept: the leading ones matched in
     k: u32,
     kept: u32 = 0,
     auto: bool,
-    /// entries as their cells' averages
-    cell: bool,
+    /// entries anti-aliased (settings.dict_antialias)
+    antialias: bool,
     epochs: u32,
     level: Level,
     serial: u32,
@@ -183,18 +187,20 @@ fn qdot4(a: rot.Quat, b: rot.Quat) f64 {
 const Dictionary = struct {
     dict: []f32 = &.{},
     dict_gpu: Buf = .{},
-    dict_cell: Buf = .{},
+    dict_jac: Buf = .{},
     dict_grid: u32 = 0,
     pca_w: Buf = .{},
     pca_coef: Buf = .{},
+    tpca: tpca_mod.Bases = .{},
     pca_key: ?PcaKey = null,
 
     fn release(self: *Dictionary, g: *Gpu) void {
         g.gpa.free(self.dict);
         g.release(&self.dict_gpu);
-        g.release(&self.dict_cell);
+        g.release(&self.dict_jac);
         g.release(&self.pca_w);
         g.release(&self.pca_coef);
+        self.tpca.release(g);
         self.* = .{};
     }
 };
@@ -208,14 +214,17 @@ pub const Phase = struct {
     baked: [2]?BakeKey = .{ null, null },
     serial: [2]u32 = .{ 0, 0 },
     /// dictionary orientations (4 f32 each) in the phase's fundamental zone, and on the device;
-    /// each entry's cell of the grid (detector.wgsl project_cell), on the device
+    /// each entry's change over a third of a grid step along each cubochoric axis (detector.wgsl
+    /// project_antialias), on the device
     dict: []f32 = &.{},
     dict_gpu: Buf = .{},
-    dict_cell: Buf = .{},
+    dict_jac: Buf = .{},
     dict_grid: u32 = 0,
-    /// the dictionary's leading components (k rows of pixels) and every entry's coefficients
+    /// the dictionary's leading components (k rows of pixels), or 2DTPCA's bases, and every
+    /// entry's coefficients
     pca_w: Buf = .{},
     pca_coef: Buf = .{},
+    tpca: tpca_mod.Bases = .{},
     pca_key: ?PcaKey = null,
     /// dictionaries of other grids (sweeps alternate between a few), set aside whole
     spare: [3]Dictionary = .{ .{}, .{}, .{} },
@@ -225,7 +234,7 @@ pub const Phase = struct {
     /// set aside in its place (or over the oldest). False: none was kept, and the current
     /// fields are empty for a new one.
     fn takeDictionary(self: *Phase, g: *Gpu, N: u32) bool {
-        var cur: Dictionary = .{ .dict = self.dict, .dict_gpu = self.dict_gpu, .dict_cell = self.dict_cell, .dict_grid = self.dict_grid, .pca_w = self.pca_w, .pca_coef = self.pca_coef, .pca_key = self.pca_key };
+        var cur: Dictionary = .{ .dict = self.dict, .dict_gpu = self.dict_gpu, .dict_jac = self.dict_jac, .dict_grid = self.dict_grid, .pca_w = self.pca_w, .pca_coef = self.pca_coef, .tpca = self.tpca, .pca_key = self.pca_key };
         var found: ?Dictionary = null;
         var slot: usize = self.spare_next;
         for (&self.spare, 0..) |*d, i| {
@@ -246,10 +255,11 @@ pub const Phase = struct {
         const now: Dictionary = found orelse .{};
         self.dict = now.dict;
         self.dict_gpu = now.dict_gpu;
-        self.dict_cell = now.dict_cell;
+        self.dict_jac = now.dict_jac;
         self.dict_grid = now.dict_grid;
         self.pca_w = now.pca_w;
         self.pca_coef = now.pca_coef;
+        self.tpca = now.tpca;
         self.pca_key = now.pca_key;
         return found != null;
     }
@@ -258,6 +268,7 @@ pub const Phase = struct {
         for (&self.spare) |*d| d.release(g);
         g.release(&self.pca_w);
         g.release(&self.pca_coef);
+        self.tpca.release(g);
         const gpa = g.gpa;
         for (0..2) |k| {
             g.release(&self.det[k].buf);
@@ -266,7 +277,7 @@ pub const Phase = struct {
         }
         gpa.free(self.dict);
         g.release(&self.dict_gpu);
-        g.release(&self.dict_cell);
+        g.release(&self.dict_jac);
         self.master.deinit();
     }
 };
@@ -355,7 +366,7 @@ pub const Tune = struct {
         return switch (method) {
             .spherical => if (bandwidth <= 32) 8192 else if (bandwidth <= 64) 4096 else if (bandwidth <= 128) 1024 else 128,
             .dictionary => if (dict_grid <= 30) 1024 else 256,
-            .pca => 4096,
+            .pca, .@"2dtpca" => 4096,
         };
     }
 
@@ -593,6 +604,7 @@ pub const Engine = struct {
     prep: prep_mod.Prep,
     det: detector.Detector,
     pca: pca_mod.Pca,
+    tpca: tpca_mod.Tpca,
     /// per level: the batch as uploaded, the batch filtered (n · h · w f32), its items
     /// ((t, pattern index) each), the static background and what it was made for
     raw: [2]Buf = .{ .{}, .{} },
@@ -706,12 +718,13 @@ pub const Engine = struct {
     pub fn create(gpa: Allocator, dev: *gpu_mod.Backend.Device) !*Engine {
         const self = try gpa.create(Engine);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .dev = dev, .g = undefined, .events = .{ .gpa = gpa }, .sp = undefined, .prep = undefined, .det = undefined, .pca = undefined, .nl = undefined };
+        self.* = .{ .gpa = gpa, .dev = dev, .g = undefined, .events = .{ .gpa = gpa }, .sp = undefined, .prep = undefined, .det = undefined, .pca = undefined, .tpca = undefined, .nl = undefined };
         self.g = try Gpu.init(gpa, dev);
         self.sp = spherical.Spherical.init(&self.g);
         self.prep = prep_mod.Prep.init(&self.g);
         self.det = detector.Detector.init(&self.g);
         self.pca = pca_mod.Pca.init(&self.g);
+        self.tpca = tpca_mod.Tpca.init(&self.g);
         self.nl = nlpar_mod.Nlpar.init(&self.g);
         return self;
     }
@@ -727,6 +740,7 @@ pub const Engine = struct {
         self.prep.deinit();
         self.det.deinit();
         self.pca.deinit();
+        self.tpca.deinit();
         self.nl.deinit();
         self.nl_cells.deinit(gpa);
         self.nl_index.deinit(gpa);
@@ -2317,14 +2331,15 @@ pub const Engine = struct {
     }
 
     /// The phase's dictionary: points of a cubochoric grid of N per half edge whose
-    /// orientation is its own fundamental-zone representative, each with its cell: how its
-    /// orientation changes over a third of a step along each cubochoric axis (a central
-    /// difference, held inside the cube), by which project_cell averages the cell's simulations.
+    /// orientation is its own fundamental-zone representative, each with how its orientation
+    /// changes over a third of a step along each cubochoric axis (a central difference, held
+    /// inside the cube), by which project_antialias takes the mean of 27 simulations over the
+    /// step.
     fn prepareDictionary(self: *Engine, p: *Phase, N: u32) !void {
         const gpa = self.gpa;
         if (p.dict_grid == N and p.dict.len != 0) return;
         if (p.takeDictionary(&self.g, N)) return;
-        // per entry: the orientation (4), then its cell (3 × 4)
+        // per entry: the orientation (4), then its change along each axis (3 × 4)
         var list: std.ArrayList(f32) = .empty;
         defer list.deinit(gpa);
         const ops = p.master.rotations();
@@ -2379,17 +2394,17 @@ pub const Engine = struct {
             lo.* = tmp;
         }
         p.dict = try gpa.alloc(f32, 4 * n_e);
-        const cell = try gpa.alloc(f32, 12 * n_e);
-        defer gpa.free(cell);
+        const jac = try gpa.alloc(f32, 12 * n_e);
+        defer gpa.free(jac);
         for (0..n_e) |e| {
             @memcpy(p.dict[4 * e ..][0..4], list.items[16 * e ..][0..4]);
-            @memcpy(cell[12 * e ..][0..12], list.items[16 * e + 4 ..][0..12]);
+            @memcpy(jac[12 * e ..][0..12], list.items[16 * e + 4 ..][0..12]);
         }
         p.dict_grid = N;
         self.g.ensure(&p.dict_gpu, p.dict.len * 4);
         self.g.writeSlice(p.dict_gpu, 0, f32, p.dict);
-        self.g.ensure(&p.dict_cell, cell.len * 4);
-        self.g.writeSlice(p.dict_cell, 0, f32, cell);
+        self.g.ensure(&p.dict_jac, jac.len * 4);
+        self.g.writeSlice(p.dict_jac, 0, f32, jac);
         self.events.log("dictionary: {d} orientations for the rotations {s} (grid {d})", .{ p.dict.len / 4, p.master.rotation.rotationName(), N });
     }
 
@@ -2418,7 +2433,10 @@ pub const Engine = struct {
             if (!auto or room < 16) return error.DictionaryTooLargeForPca;
             k = @intCast(room);
         }
-        const key: PcaKey = .{ .grid = N, .k = k, .auto = auto, .cell = s.dict_cell_average, .epochs = s.pca_epochs, .level = lv, .serial = p.serial[@intFromEnum(lv)], .h = fr.pat_h, .w = fr.pat_w, .mask = fr.mask, .t = t, .c = .{ fr.c0[0], fr.c0[1], fr.c0[2], fr.c1[0], fr.c1[1], fr.c1[2], fr.c2[0], fr.c2[1], fr.c2[2] } };
+        // the sample: 8192 entries, or 8 per component when more (about what the learned
+        // components need to be those of the whole dictionary)
+        const sample: u32 = @min(total, @max(8192, 8 * k));
+        const key: PcaKey = .{ .method = .pca, .sample = sample, .grid = N, .k = k, .auto = auto, .antialias = s.dict_antialias, .epochs = s.pca_epochs, .level = lv, .serial = p.serial[@intFromEnum(lv)], .h = fr.pat_h, .w = fr.pat_w, .mask = fr.mask, .t = t, .c = .{ fr.c0[0], fr.c0[1], fr.c0[2], fr.c1[0], fr.c1[1], fr.c1[2], fr.c2[0], fr.c2[1], fr.c2[2] } };
         if (p.pca_key) |old| {
             var o = old;
             o.kept = 0;
@@ -2426,12 +2444,9 @@ pub const Engine = struct {
         }
         p.pca_key = null;
         const m = p.det[@intFromEnum(lv)];
-        const cell: ?Buf = if (s.dict_cell_average) p.dict_cell else null;
+        const jac: ?Buf = if (s.dict_antialias) p.dict_jac else null;
         // dictionary entries per step: about 64 MiB of simulated patterns
         const chunk: u32 = @min(total, @as(u32, @intCast(std.math.clamp((64 << 20) / (@as(u64, px) * 4), 256, 4096))));
-        // the sample: 8192 entries, or 8 per component when more (about what the learned
-        // components need to be those of the whole dictionary)
-        const sample: u32 = @min(total, @max(8192, 8 * k));
         const per_pass = (sample + chunk - 1) / chunk;
         const all_steps = s.pca_epochs * per_pass + per_pass + (total + chunk - 1) / chunk;
         var steps: u32 = 0;
@@ -2444,7 +2459,7 @@ pub const Engine = struct {
                 steps += 1;
                 // a short tail is no sample: it would pull the basis toward its few patterns
                 if (nb < chunk / 2 and d0 != 0) continue;
-                self.det.dictSims(m, fr, t, p.dict_gpu, cell, nb, d0);
+                self.det.dictSims(m, fr, t, p.dict_gpu, jac, nb, d0);
                 try self.pca.learn(p.pca_w, self.det.sims, nb, k, px);
                 self.events.emit(.{ .kind = "progress", .stage = "pca", .done = steps, .total = all_steps });
             }
@@ -2456,7 +2471,7 @@ pub const Engine = struct {
             var d0: u32 = 0;
             while (d0 < sample) : (d0 += chunk) {
                 const nb = @min(chunk, sample - d0);
-                self.det.dictSims(m, fr, t, p.dict_gpu, cell, nb, d0);
+                self.det.dictSims(m, fr, t, p.dict_gpu, jac, nb, d0);
                 g.ensure(&self.pca.y, @as(u64, nb) * k * 4);
                 self.pca.project(p.pca_w, self.det.sims, nb, k, px, self.pca.y, 0);
                 self.pca.energyAdd(self.pca.y, nb, k);
@@ -2483,7 +2498,7 @@ pub const Engine = struct {
             const nb = @min(chunk, total - d0);
             // (a submission a chunk: no one submission keeps a slow device busy for long)
             if (d0 > 0) g.submit();
-            self.det.dictSims(m, fr, t, p.dict_gpu, cell, nb, d0);
+            self.det.dictSims(m, fr, t, p.dict_gpu, jac, nb, d0);
             self.pca.project(p.pca_w, self.det.sims, nb, kept, px, p.pca_coef, d0);
             steps += 1;
             self.events.emit(.{ .kind = "progress", .stage = "pca", .done = steps, .total = all_steps });
@@ -2492,6 +2507,110 @@ pub const Engine = struct {
         done.kept = kept;
         p.pca_key = done;
         self.events.log("dictionary components: {d} hold {d:.1} % of its variance ({d} learned from {d} of its {d} entries by {d} steps of Oja's rule; {d} pixels)", .{ kept, 100 * held, k, sample, total, self.pca.steps, lit });
+    }
+
+    /// The phase's dictionary as 2DTPCA's coefficients (tpca.zig): the two stages' bases from
+    /// the covariances of a small sample of the dictionary (its first `tpca_sample` entries, in
+    /// their shuffled order) simulated at the reference detector position `t`, then every
+    /// entry's k × p coefficients. With pca_components 0, k is the fewest of each frequency's
+    /// leading eigenvectors that hold 99 % of the sample's energy and p the fewest that bring
+    /// what both stages hold to 98 % (k at most the square root of 2048, or of what one binding
+    /// of the device can keep for every entry, and k × p at most that: learning costs about the
+    /// same for any number, where Oja's rule's cost holds PCA to 1024); given, k = p = its
+    /// square root. Kept until the dictionary, the geometry, the filters or the settings change.
+    fn prepareTpca(self: *Engine, p: *Phase, N: u32, lv: Level, fr: spherical.Frame, t: [3]f32) !void {
+        const g = &self.g;
+        const s = &self.set;
+        const tp = &self.tpca;
+        try self.prepareDictionary(p, N);
+        const total: u32 = @intCast(p.dict.len / 4);
+        const h = fr.pat_h;
+        const w = fr.pat_w;
+        const px: u32 = h * w;
+        const auto = s.pca_components == 0;
+        const room: u64 = @min(g.lim.max_storage_binding, g.lim.max_buffer) / (@as(u64, total) * 4);
+        if (!auto and room < s.pca_components) return error.DictionaryTooLargeForPca;
+        const cap: u32 = @intCast(@min(@as(u64, if (auto) 2048 else s.pca_components), room));
+        if (cap < 16) return error.DictionaryTooLargeForPca;
+        const root: u32 = std.math.sqrt(cap);
+        const sample: u32 = @min(total, s.tpca_sample);
+        const key: PcaKey = .{ .method = .@"2dtpca", .sample = sample, .grid = N, .k = cap, .auto = auto, .antialias = s.dict_antialias, .epochs = 0, .level = lv, .serial = p.serial[@intFromEnum(lv)], .h = h, .w = w, .mask = fr.mask, .t = t, .c = .{ fr.c0[0], fr.c0[1], fr.c0[2], fr.c1[0], fr.c1[1], fr.c1[2], fr.c2[0], fr.c2[1], fr.c2[2] } };
+        if (p.pca_key) |old| {
+            var o = old;
+            o.kept = 0;
+            if (std.meta.eql(o, key)) return;
+        }
+        p.pca_key = null;
+        const m = p.det[@intFromEnum(lv)];
+        const jac: ?Buf = if (s.dict_antialias) p.dict_jac else null;
+        // dictionary entries per step: about 64 MiB of simulated patterns
+        const chunk: u32 = @min(total, @as(u32, @intCast(std.math.clamp((64 << 20) / (@as(u64, px) * 4), 256, 4096))));
+        const per_pass = (sample + chunk - 1) / chunk;
+        const all_steps = 2 * per_pass + (total + chunk - 1) / chunk;
+        var steps: u32 = 0;
+        // stage one: each frequency's covariance over the pattern's rows
+        tp.covBegin(h, tpca_mod.freqs(w));
+        var d0: u32 = 0;
+        while (d0 < sample) : (d0 += chunk) {
+            if (self.cancel) return error.Cancelled;
+            const nb = @min(chunk, sample - d0);
+            self.det.dictSims(m, fr, t, p.dict_gpu, jac, nb, d0);
+            tp.addPatterns(self.det.sims, nb, h, w);
+            steps += 1;
+            self.events.emit(.{ .kind = "progress", .stage = "pca", .done = steps, .total = all_steps });
+        }
+        const k_most: u32 = @min(h, root);
+        var sp1 = try tp.solve(h, w, k_most);
+        defer sp1.deinit(self.gpa);
+        var k: u32 = k_most;
+        if (auto) {
+            k = @min(4, k_most);
+            while (k < k_most and sp1.share(w, k) < 0.99) k += 1;
+        }
+        const held1 = sp1.share(w, k);
+        p.tpca.release(g);
+        p.tpca = .{ .h = h, .w = w, .k = k };
+        try tp.upload(sp1, k, &p.tpca.u1);
+        // stage two: each frequency (along the components) of stage one's coefficients'
+        // covariance over the pattern's width
+        const p_most: u32 = @max(1, @min(w, cap / k));
+        tp.covBegin(w, tpca_mod.freqs(k));
+        d0 = 0;
+        while (d0 < sample) : (d0 += chunk) {
+            if (self.cancel) return error.Cancelled;
+            const nb = @min(chunk, sample - d0);
+            self.det.dictSims(m, fr, t, p.dict_gpu, jac, nb, d0);
+            tp.addStage1(p.tpca, self.det.sims, nb);
+            steps += 1;
+            self.events.emit(.{ .kind = "progress", .stage = "pca", .done = steps, .total = all_steps });
+        }
+        var sp2 = try tp.solve(w, k, p_most);
+        defer sp2.deinit(self.gpa);
+        var pc: u32 = p_most;
+        if (auto) {
+            pc = @min(4, p_most);
+            while (pc < p_most and held1 * sp2.share(k, pc) < 0.98) pc += 1;
+        }
+        const held = held1 * sp2.share(k, pc);
+        try tp.upload(sp2, pc, &p.tpca.u2);
+        p.tpca.p = pc;
+        const kept = k * pc;
+        g.ensure(&p.pca_coef, @as(u64, total) * kept * 4);
+        d0 = 0;
+        while (d0 < total) : (d0 += chunk) {
+            if (self.cancel) return error.Cancelled;
+            const nb = @min(chunk, total - d0);
+            // (a submission a chunk: no one submission keeps a slow device busy for long)
+            if (d0 > 0) g.submit();
+            self.det.dictSims(m, fr, t, p.dict_gpu, jac, nb, d0);
+            tp.project(p.tpca, self.det.sims, nb, p.pca_coef, d0);
+            steps += 1;
+            self.events.emit(.{ .kind = "progress", .stage = "pca", .done = steps, .total = all_steps });
+        }
+        var done = key;
+        done.kept = kept;
+        p.pca_key = done;
+        self.events.log("dictionary 2DTPCA: {d} × {d} = {d} coefficients hold {d:.1} % of its variance ({d} of {d} a frequency along the width, then {d} of {d} along those; learned from {d} of its {d} entries)", .{ k, pc, kept, 100 * held, k, h, pc, w, sample, total });
     }
 
     // ── the batch ──
@@ -2568,6 +2687,8 @@ pub const Engine = struct {
         // (its components are learned before the batch is recorded: learning waits on the device)
         if (prm.method == .pca) {
             for (self.phases.items) |*p| try self.preparePca(p, prm.dict_grid, ls, try self.frame(ls), t_avg);
+        } else if (prm.method == .@"2dtpca") {
+            for (self.phases.items) |*p| try self.prepareTpca(p, prm.dict_grid, ls, try self.frame(ls), t_avg);
         }
         // (what chance gives is measured once for the scan, before this batch's patterns go up:
         // it uses the same buffers)
@@ -2636,6 +2757,14 @@ pub const Engine = struct {
                 try self.det.dictBegin(n);
                 self.pca.match(p.pca_coef.at(1), self.pca.y, n, k, total, 0, self.det.dict_best);
                 self.det.seedDict(fr_r, self.items_gpu[@intFromEnum(lr)], p.dict_gpu, n);
+            } else if (prm.method == .@"2dtpca") {
+                const k = p.pca_key.?.kept;
+                const total: u32 = @intCast(p.dict.len / 4);
+                g.ensure(&self.pca.y, @as(u64, n) * k * 4);
+                self.tpca.project(p.tpca, self.pats[@intFromEnum(ls)], n, self.pca.y, 0);
+                try self.det.dictBegin(n);
+                self.pca.match(p.pca_coef.at(1), self.pca.y, n, k, total, 0, self.det.dict_best);
+                self.det.seedDict(fr_r, self.items_gpu[@intFromEnum(lr)], p.dict_gpu, n);
             } else {
                 // entries per chunk: about 64 MiB of simulated patterns
                 const chunk: u32 = @intCast(std.math.clamp((64 << 20) / (@as(u64, fr_s.pat_h) * fr_s.pat_w * 4), 64, 16384));
@@ -2647,7 +2776,7 @@ pub const Engine = struct {
                     // (a submission a chunk: no one submission keeps a slow device busy for long)
                     if (d0 > 0) g.submit();
                     const nb = @min(chunk, total - d0);
-                    self.det.dictSims(p.det[@intFromEnum(ls)], fr_s, t_avg, p.dict_gpu, if (s.dict_cell_average) p.dict_cell else null, nb, d0);
+                    self.det.dictSims(p.det[@intFromEnum(ls)], fr_s, t_avg, p.dict_gpu, if (s.dict_antialias) p.dict_jac else null, nb, d0);
                     // (pixel by pixel: the components' match with the pixels as its components)
                     self.pca.match(self.det.sims.at(1), self.pats[@intFromEnum(ls)], n, fr_s.pat_h * fr_s.pat_w, nb, d0, self.det.dict_best);
                 }
@@ -2752,14 +2881,14 @@ pub const Engine = struct {
         if (n_ph == 0) return error.NoPhases;
         // the key: the settings with those that do not touch a score put aside
         var k = s.*;
-        inline for (.{ "batch", "tile_mb", "refine_pixels", "wg_fft", "wg_refine", "sweeps", "sweep_bandwidth", "sweep_dict_grid", "bandwidth", "dict_grid", "fit_bandwidth", "fit_grid", "refine_iters", "sim_halfw", "sim_rank", "pc_steps", "pc_steps_z", "pc_levels", "pc_top_k", "pca_components", "pca_epochs", "pc_nms", "toy_seed", "toy_rows", "toy_cols", "toy_height", "toy_width", "toy_grains", "toy_noise_seed" }) |f| @field(k, f) = 0;
+        inline for (.{ "batch", "tile_mb", "refine_pixels", "wg_fft", "wg_refine", "sweeps", "sweep_bandwidth", "sweep_dict_grid", "bandwidth", "dict_grid", "fit_bandwidth", "fit_grid", "refine_iters", "sim_halfw", "sim_rank", "pc_steps", "pc_steps_z", "pc_levels", "pc_top_k", "pca_components", "pca_epochs", "tpca_sample", "pc_nms", "toy_seed", "toy_rows", "toy_cols", "toy_height", "toy_width", "toy_grains", "toy_noise_seed" }) |f| @field(k, f) = 0;
         inline for (.{ "toy_counts", "toy_spread_deg", "toy_blank", "toy_background_sigma", "toy_gain", "toy_bias", "toy_read_noise", "toy_row_noise", "toy_psf", "toy_spot", "toy_brightness_spread" }) |f| @field(k, f) = 0;
         k.toy_bits = 0;
         k.toy_contrast = 1;
         inline for (.{ "accept_z", "accept_nmi", "accept_step_deg", "refine_step", "pc_span", "pc_span_z", "pc_shrink", "pc_gate", "pc_kde_sigma", "pc_inlier_radius", "pc_z_min" }) |f| @field(k, f) = 0;
         k.method = .spherical;
         k.sweep_method = .same;
-        k.dict_cell_average = false;
+        k.dict_antialias = false;
         k.pc_vote = .ballots;
         inline for (.{ "sim_voltage_kv", "sim_tilt_deg", "sim_bin_kev", "sim_dmin_nm", "sim_c_strong", "sim_c_cutoff", "sim_dbdiff_cutoff", "sim_stop" }) |f| @field(k, f) = 0;
         k.sim_correct = false;
@@ -2998,7 +3127,8 @@ pub const Engine = struct {
                 switch (sw.method) {
                     .spherical => "spherical, bandwidth",
                     .dictionary => "dictionary, grid",
-                    .pca => "dictionary components, grid",
+                    .pca => "dictionary PCA, grid",
+                    .@"2dtpca" => "2DTPCA, grid",
                 },
                 if (sw.method == .spherical) sw.bandwidth else sw.dict_grid,
                 self.index_cells.len - keep,                                      self.index_cells.len,

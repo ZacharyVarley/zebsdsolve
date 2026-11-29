@@ -31,6 +31,9 @@ pub const detector = sums_line ++ detector_body;
 
 /// A dictionary reduced to its leading components (Oja's rule), and matching in them.
 pub const pca = common ++ "\n" ++ @embedFile("pca.wgsl");
+/// A dictionary's components in the t-product's algebra (2DTPCA): the transforms along a
+/// pattern's width and along its components, and the projections between them.
+pub const tpca = common ++ "\n" ++ @embedFile("tpca.wgsl");
 /// Patterns averaged with the neighbours in the map that resemble them (NLPAR).
 pub const nlpar = common ++ "\n" ++ @embedFile("nlpar.wgsl");
 /// Master patterns simulated: beam selection and the depth-integrated Bloch-wave solve. The
@@ -53,6 +56,7 @@ pub const modules = .{
     .{ "detector", detector },
     .{ "mastersph", mastersph },
     .{ "pca", pca },
+    .{ "tpca", tpca },
     .{ "nlpar", nlpar },
     .{ "simulate", simulate },
     .{ "cellview", cellview },
