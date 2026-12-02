@@ -750,7 +750,7 @@ export fn ze_cell_under(e: *Engine, cell: u64, geo: *const engine.Geometry, band
 export fn ze_index_cells_by(e: *Engine, cells: [*]const u64, n: usize, method: u32, bandwidth: u32, dict_grid: u32, out: [*]f32, len: usize) i32 {
     const n_ph = e.phases.items.len;
     if (len != n_ph * n * 8) return failed(e, "index_cells", error.BadLength);
-    if (method > 2 or bandwidth < 8 or bandwidth > 256 or dict_grid < 2 or dict_grid > 200) return failed(e, "index_cells", error.BadSetting);
+    if (method >= @typeInfo(@FieldType(engine.Search, "method")).@"enum".fields.len or bandwidth < 8 or bandwidth > 256 or dict_grid < 2 or dict_grid > 200) return failed(e, "index_cells", error.BadSetting);
     const recs: []engine.Record = @as([*]engine.Record, @ptrCast(@alignCast(out)))[0 .. n_ph * n];
     e.indexCells(cells[0..n], .{ .method = @enumFromInt(method), .bandwidth = bandwidth, .dict_grid = dict_grid }, recs) catch |err| return failed(e, "index_cells", err);
     return 0;

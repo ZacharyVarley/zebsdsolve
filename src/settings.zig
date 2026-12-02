@@ -402,18 +402,18 @@ pub const Settings = struct {
 
     // ── indexing ──
     /// How each pattern's orientation is first found, before refinement:
-    ///   spherical   the correlation over all orientations, each pattern from its own source
-    ///               point
-    ///   dictionary  inner products with the simulated patterns of a grid of orientations,
-    ///               pixel by pixel, simulated for the source point at the map's centre
-    ///   pca         the same dictionary kept as its leading components (learned by Oja's rule
-    ///               from a sample of it) and matched in those: the dictionary is simulated
-    ///               once, and a comparison costs a component, not a pixel
     ///   hybrid      a dictionary of crystal directions at the pattern centre (a Hopf grid's
     ///               base, hopf.zig) and every in-plane angle about it at once by FFT, as the
     ///               spherical correlation finds its third angle (hybrid.zig); each pattern
     ///               sampled about its own pattern centre
-    method: Method = .spherical,
+    ///   spherical   the correlation over all orientations, each pattern from its own source
+    ///               point
+    ///   pca         the simulated patterns of a grid of orientations, simulated once for the
+    ///               source point at the map's centre and kept as their leading components
+    ///               (learned by Oja's rule from a sample of them), matched in those: a
+    ///               comparison costs a component, not a pixel
+    ///   dictionary  inner products with the same simulated patterns, pixel by pixel
+    method: Method = .hybrid,
     /// Dictionary: its size. The orientations are a Hopf grid of the phase's rotations
     /// (hopf.zig, Zachary Varley's zxtalori), every orientation modulo them once and never cut at
     /// the zone's boundary, as many as a cubochoric grid of this many points per half edge holds,

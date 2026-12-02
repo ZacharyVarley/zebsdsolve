@@ -196,7 +196,8 @@ def main():
         check("a setting out of range is refused", s.settings["bandwidth"] == 64)
 
     # ── synthetic, one phase ──
-    s.configure(static_background="none", dynamic_background="none")
+    check("the hybrid search is the default method", s.settings["method"] == "hybrid", s.settings["method"])
+    s.configure(static_background="none", dynamic_background="none", method="spherical")
     s.add_phase(NI)
     ph = s.phases[0]
     check("the nickel master loads", ph["point_group"] == 32 and ph["laue"] == "m-3m" and ph["side"] == 501, str(ph))
@@ -917,12 +918,17 @@ def main():
     # any cells can be indexed without storing, with the settings' search or one given
     some = np.arange(0, 4125, 207)
     a = s.index_cells(some)
-    b = s.index_cells(some, bandwidth=32)
-    s.configure(bandwidth=32)
+    b = s.index_cells(some, method="spherical", bandwidth=32)
+    was = s.settings["method"]
+    s.configure(method="spherical", bandwidth=32)
     c = s.index_cells(some)
-    s.configure(bandwidth=64)
+    # (a bandwidth given with the hybrid search as the settings' method: it has none to change)
+    s.configure(method="hybrid", bandwidth=64)
+    h = s.index_cells(some, bandwidth=32)
+    s.configure(method=was)
     near = np.degrees(s.disorientation(a["quaternions"][0], r["quaternions"].reshape(-1, 4)[some]))
     check("cells can be indexed on the spot, with a search of their own", np.median(near) < 0.05 and np.array_equal(b["quaternions"], c["quaternions"]) and not np.array_equal(a["quaternions"], b["quaternions"])
+          and np.isfinite(h["quaternions"]).all()
           and np.array_equal(s.results()["quaternions"], r["quaternions"]),
           f"{len(some)} cells: median {np.median(near):.4f}° from what indexing stored; at bandwidth 32 as the setting would give")
 
@@ -958,15 +964,17 @@ def main():
           and 5 <= int(said[5]) <= 16 and all(s.settings[k] == v for k, v in tuned["after"].items()) and np.percentile(apart, 99) < 0.05,
           f"{took:.1f} s; {tuned['summary']}; indexed again, 99 % of the orientations within {np.percentile(apart, 99):.4f}°")
     s.configure(**tuned["before"])
-    # the sample is sized by what the search costs: a quarter of it at a bandwidth whose
+    # the sample is sized by what the search costs: 4096 patterns for the hybrid search (as for
+    # the spherical correlation at bandwidth 64), a quarter of that at a bandwidth whose
     # orientation grid is twice as fine
-    s.configure(bandwidth=96)
+    was = s.settings["method"]
+    s.configure(method="spherical", bandwidth=96)
     t0 = time.perf_counter()
     high = s.tune()
     took96 = time.perf_counter() - t0
-    check("the higher the bandwidth, the fewer patterns a trial indexes", int(said[2]) == 54 * 75 and int(high["summary"].split()[2]) == 13 * 75,
-          f"{said[2]} patterns at bandwidth 64, {high['summary'].split()[2]} at 96 ({took96:.1f} s, its tables and masters built on the way)")
-    s.configure(bandwidth=64, **high["before"])
+    check("the higher the bandwidth, the fewer patterns a trial indexes", was == "hybrid" and int(said[2]) == 54 * 75 and int(high["summary"].split()[2]) == 13 * 75,
+          f"{said[2]} patterns by the hybrid search, {high['summary'].split()[2]} by the spherical correlation at bandwidth 96 ({took96:.1f} s, its tables and masters built on the way)")
+    s.configure(method=was, bandwidth=64, **high["before"])
 
     # two sweeps: bandwidth 32 for what it can index, 64 for the rest
     s.configure(sweeps=2, sweep_bandwidth=32)
@@ -1262,7 +1270,7 @@ def main():
     s.configure(fit_grid=4, fit_bandwidth=32, pc_steps=1, pc_steps_z=1, pc_levels=1, refine=False)
     s.fit_pc()
     cells, phases, qf, _ = s.fit_patterns()
-    vote = same_pattern(s.simulate(qf, cells=cells), s.simulate(s.index_cells(cells, bandwidth=32)["quaternions"][0], cells=cells))
+    vote = same_pattern(s.simulate(qf, cells=cells), s.simulate(s.index_cells(cells, method="spherical", bandwidth=32)["quaternions"][0], cells=cells))
     s.configure(plane_stride=1, plane_iters=3, accept_z=0, accept_step_deg=180, refine=True)
     s.fit_plane()
     cells, phases, qp, _ = s.fit_patterns()

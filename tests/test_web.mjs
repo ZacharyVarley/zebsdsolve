@@ -479,7 +479,7 @@ try {
     && /X \+y · Y −x · Z \+z/.test(menu.oxKv) && /from bottom ÷ width/.test(menu.oxKv) && /X ∥ a\*, Z ∥ c/.test(menu.oxKv) && menu.axes === 3 && menu.labels === "XYZ" && Object.values(menu.overlaps).every((n) => n === 0),
     JSON.stringify(menu));
   // the menus' places: the File menu (three bars) left of the name; .h5oina and the project's
-  // .json under the export's "other"; the method's own parameters under it, swapped as it changes; the sweeps under Advanced
+  // .json under the export's "other"; the methods listed hybrid first, the method's own parameters under it, swapped as it changes; the sweeps under Advanced
   const ui = await evaluate(`
     const row = document.querySelector(".brand-row");
     const order = [...row.children].map((c) => c.id || c.className);
@@ -488,16 +488,17 @@ try {
     const inMore = more.contains(document.getElementById("btn-h5oina")) && more.contains(document.getElementById("btn-json"));
     const shown = () => [...document.querySelectorAll('.fields[data-group="index"] .field')].filter((f) => !f.hidden).map((f) => f.dataset.key).join();
     const pick = async (v) => { const sel = document.querySelector('.field[data-key="method"] select'); sel.value = v; sel.dispatchEvent(new Event("change")); await new Promise((r) => setTimeout(r, 200)); return shown(); };
-    const methods = { spherical: shown(), dictionary: await pick("dictionary"), pca: await pick("pca"), hybrid: await pick("hybrid") };
-    await pick("spherical");
+    const listed = [...document.querySelectorAll('.field[data-key="method"] select option')].map((o) => o.value).join();
+    const methods = { hybrid: shown(), spherical: await pick("spherical"), pca: await pick("pca"), dictionary: await pick("dictionary") };
+    await pick("hybrid");
     const adv = document.getElementById("index-advanced");
-    return { order, bars, inMore, moreHidden: more.hidden, methods, sweepsInAdvanced: adv.contains(document.querySelector('.field[data-key="sweeps"]')),
+    return { order, bars, inMore, moreHidden: more.hidden, listed, methods, sweepsInAdvanced: adv.contains(document.querySelector('.field[data-key="sweeps"]')),
       noSweepsSection: ![...document.querySelectorAll(".sub > summary")].some((s) => s.textContent.trim() === "Sweeps"),
       noKeySection: ![...document.querySelectorAll(".sub > summary")].some((s) => s.textContent.trim() === "IPF key"), method: window.ze.settings.method };`);
   check("the menus and the method's parameters are where they belong",
     ui.order[0] === "file-menu" && ui.order[1] === "brand" && ui.bars && ui.inMore && ui.moreHidden
-    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_antialias" && ui.methods.pca === "method,dict_grid,dict_antialias,pca_components,pca_epochs" && ui.methods.hybrid === "method,hybrid_spacing_deg,dict_antialias,hybrid_angles,hybrid_frequencies"
-    && ui.sweepsInAdvanced && ui.noSweepsSection && ui.noKeySection && ui.method === "spherical", JSON.stringify(ui));
+    && ui.listed === "hybrid,spherical,pca,dictionary" && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_antialias" && ui.methods.pca === "method,dict_grid,dict_antialias,pca_components,pca_epochs" && ui.methods.hybrid === "method,hybrid_spacing_deg,dict_antialias,hybrid_angles,hybrid_frequencies"
+    && ui.sweepsInAdvanced && ui.noSweepsSection && ui.noKeySection && ui.method === "hybrid", JSON.stringify(ui));
   // another colouring from the Index tab: the map and its key follow it
   const keyed = await evaluate(`
     const before = window.ze.map("ipf_z").join().length;
@@ -610,7 +611,8 @@ try {
     }
     dis.sort((a, b) => a - b);
     return { median: dis[dis.length >> 1], within3: dis.filter((d) => d < 3).length / dis.length, secs, bySweep, ncc, shape: window.ze.patternShape };`);
-  await evaluate(`${setField("sweeps", 2)} return 1;`);
+  // (sweeps climb the spherical correlation's bandwidth: the hybrid search, the default, has none)
+  await evaluate(`${setField("method", "spherical")} ${setField("sweeps", 2)} return 1;`);
   const sw = await again();
   // (on a scan this small a pass is a third of a second, most of it the round trips of its 17
   // batches, which two sweeps make too: the sweeps' gain shows on large scans)
@@ -675,7 +677,7 @@ try {
   const plan = await evaluate(`return window.ze.sweepPlan.map((p) => p.method).join();`);
   check("the hybrid search first, the correlation for the rest", plan === "hybrid,spherical" && mixt.median < 0.6 && mixt.within3 > 0.965 && mixt.bySweep[0] > 3300,
     `plan ${plan}; median ${mixt.median.toFixed(3)}°, within 3°: ${(100 * mixt.within3).toFixed(1)} %, accepted by the hybrid search: ${mixt.bySweep[0]}, by the correlation: ${mixt.bySweep[1]}`);
-  await evaluate(`${setField("sweeps", 1)} ${setField("sweep_method", "same")} return 1;`);
+  await evaluate(`${setField("sweeps", 1)} ${setField("sweep_method", "same")} ${setField("method", "hybrid")} return 1;`);
 
   // the map zooms in about the pointer and never out past the whole map
   const zoom = await evaluate(`
