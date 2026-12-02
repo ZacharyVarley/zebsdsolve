@@ -94,6 +94,16 @@ A template depends on the detector's orientation alone, not on the pattern centr
 
 On the nickel scan (CLAHE on) after refinement it finds 98.1 % of the patterns within 1° of kikuchipy's orientations as stored (the spherical correlation 98.0 %), and with read noise of 14 levels added 83.6 % (the spherical correlation 81.3 %, dictionary PCA 81.1 %, 2DTPCA 81.5 %). At the defaults (281 directions 2.48° apart, 256 in-plane angles) its kernels take 14.1 ms for the 4125 patterns where the spherical correlation's take 48.6 ms, and the whole index with refinement 29.8 ms where it takes 65.5 ms (RTX 5070).
 
+Each search trades accuracy for time through its own knob: the spherical correlation its bandwidth, the direction search its spacing. With the same patterns, preprocessing and refinement, each setting warmed once and then timed by the GPU profiler (the search's kernels, per 1000 patterns; within 1° after refinement):
+
+| | directions 2.5° | directions 1.5° | directions 1° | spherical L 64 | spherical L 96 | spherical L 128 |
+|---|---|---|---|---|---|---|
+| nickel scan, read noise 14 (m-3m) | 83.6 %, 3.6 ms | 85.1 %, 7.7 ms | 85.6 %, 16.8 ms | 81.3 %, 13.1 ms | 86.9 %, 122 ms | 87.2 %, 170 ms |
+| forsterite toy scan, contrast 0.15 (mmm) | 78.2 %, 17.0 ms | 88.7 %, 43.4 ms | 90.6 %, 94.8 ms | 47.1 %, 34.3 ms | 79.1 %, 240 ms | 82.2 %, 340 ms |
+| ZrO₂ toy scan, contrast 0.15 (2/m) | 95.4 %, 32.4 ms | 99.7 %, 85.4 ms | 99.9 %, 188 ms | 56.4 %, 66.1 ms | 98.0 %, 501 ms | 99.0 %, 697 ms |
+
+The spherical correlation's cost rises in steps, eightfold where its grid of rotations doubles (past bandwidths 32 and 64), and with lower symmetry, of which it uses the rotation order about z alone; the direction search's grows as 1 / (spacing² × rotations). On the real scan the spherical correlation at bandwidth 96 and above finds a point or two more than the direction search at any spacing: it integrates over the sphere, which weighs each pixel by its solid angle, and the patterns fade toward the detector's edges. Weighing the direction search's rings by solid angle instead of area closed most of that gap on the nickel scan (86.6 % at 1°) but cost 10 to 15 points on the toy scans, whose signal is the same everywhere on the detector, so it is not done: the weight a pixel deserves is its signal over its noise, the detector's noise model's. The toy scans' even signal suits the searches that weigh every pixel alike (the direction search, the dictionaries) over the spherical correlation.
+
 ### Sweeps
 
 Indexing at bandwidth 32 finds 96 % of what 64 finds in a quarter to a half of the time, and that is what sweeps use. With `sweeps` above 1, the region is first indexed at `sweep_bandwidth` (or `sweep_dict_grid` for a dictionary), and each later sweep takes only the patterns no earlier one indexed acceptably, at a higher bandwidth, the last at `bandwidth`. A match is accepted when two things hold:
