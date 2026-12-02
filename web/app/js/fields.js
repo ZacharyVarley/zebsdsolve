@@ -4,14 +4,18 @@
 
 // the method the sweeps before the last use, and which methods any sweep uses
 const firstMethod = (s) => (s.sweep_method === "same" ? s.method : s.sweep_method);
-// the methods that match in a dictionary's components
+// the methods that match in a dictionary's components, and those on a dictionary grid
 const COMPONENT_METHODS = ["pca", "2dtpca"];
+const DICT_METHODS = ["dictionary", "pca", "2dtpca"];
 // hints a field and its duplicate (under the method, and among the sweeps) share
 const BANDWIDTH = "Harmonic bandwidth of the spherical correlation when indexing (the pattern-centre vote has its own, under Geometry). The orientation grid has the next power of two ≥ 2L − 1 points per 360° (64 up to L = 32, 128 up to 64, 256 up to 128), and the cost follows its cube.";
 const GRID = "Cubochoric grid points per half edge; the orientations in the phase's fundamental zone are kept. Neighbours are about 120° / grid apart (3° at 40, 2.4° at 50).";
 const ANTIALIAS = "Anti-aliasing of the dictionary in orientation: each entry is the mean of 3 × 3 × 3 simulations over its grid step, a third of a step apart along each cubochoric axis (a box filter before the grid samples). A pattern's orientation lies anywhere within the step, and the mean correlates best with it on the whole; it also needs fewer components. Off: each entry at its orientation alone.";
 const COMPONENTS = "Components of the dictionary matched in (2DTPCA: coefficients, k × p). 0: as many as hold 98 % of its variance, at most 1024 for PCA and 2048 for 2DTPCA (fewer when the GPU cannot hold that many for every entry); for 2DTPCA, k holds 99 % in the first stage and p the rest. 2DTPCA holds less in as many coefficients, and its learning costs about the same for any number. Given, 2DTPCA takes k = p = its square root. Too few lose matches to noise first: on the nickel scan with read noise added, 256 of a grid of 50 found 47 % within 3°, the 1024 that hold 97 % found 91 %.";
 const SAMPLE = "Dictionary entries 2DTPCA's components are learned from. Each frequency's covariance is over a pattern's rows (and then its width), not every pixel with every other, so a small sample learns what all of it would: on the nickel scan with read noise added, 128 entries of 41625 found 81.3 % within 1° after refinement, 512 found 81.5 %, 2048 found 81.5 %.";
+const DIR_SPACING = "Spacing of the crystal directions at the pattern centre, degrees: the Hopf grid of the phase's rotations (Varley's zxtalori) whose area-preserving mesh is nearest it, one direction per orbit of the rotations. The in-plane angle about the pattern centre comes from an FFT, so only directions cost; their count goes as 1 / spacing².";
+const DIR_ANGLES = "In-plane angles about the pattern centre scored for each direction (a power of two): 256 are 1.4° apart.";
+const DIR_FREQS = "Angular frequencies of each ring about the pattern centre kept: finer detail far from the pattern centre needs more, and the search costs in proportion.";
 const EPOCHS = "Passes of Oja's rule over the sample of the dictionary its components are learned from: 8192 entries, or 8 per component when more.";
 
 export const FIELDS = {
@@ -143,10 +147,13 @@ export const FIELDS = {
   ],
   // the method and, under it, its own parameters alone (`of`: shown only where it applies)
   index: [
-    { key: "method", label: "method", type: "enum", options: [["spherical", "spherical"], ["dictionary", "dictionary"], ["pca", "dictionary PCA"], ["2dtpca", "2DTPCA"]], hint: "How each orientation is first found (the last sweep's method, when there are several). Spherical: harmonic cross-correlation over all orientations, each pattern from the point of the sample the beam stood on. Dictionary: inner products, pixel by pixel, with simulated patterns of a grid of orientations, simulated for the map's centre. Dictionary PCA: the same dictionary simulated once and kept as its leading components (learned by Oja's rule from a sample of it), matched in those. 2DTPCA: the same with the components of two-dimensional tensor PCA, along the pattern's width and then along those, learned from a far smaller sample." },
+    { key: "method", label: "method", type: "enum", options: [["spherical", "spherical"], ["dictionary", "dictionary"], ["pca", "dictionary PCA"], ["2dtpca", "2DTPCA"], ["directions", "directions"]], hint: "How each orientation is first found (the last sweep's method, when there are several). Spherical: harmonic cross-correlation over all orientations, each pattern from the point of the sample the beam stood on. Dictionary: inner products, pixel by pixel, with simulated patterns of a grid of orientations, simulated for the map's centre. Dictionary PCA: the same dictionary simulated once and kept as its leading components (learned by Oja's rule from a sample of it), matched in those. 2DTPCA: the same with the components of two-dimensional tensor PCA, along the pattern's width and then along those, learned from a far smaller sample. Directions: a template per crystal direction at the pattern centre, every in-plane angle about it at once by FFT, each pattern sampled about its own pattern centre." },
     { key: "bandwidth", label: "bandwidth", type: "int", min: 8, max: 256, of: (s) => s.method === "spherical", hint: BANDWIDTH },
-    { key: "dict_grid", label: "grid", type: "int", min: 2, max: 200, of: (s) => s.method !== "spherical", hint: GRID },
+    { key: "dict_grid", label: "grid", type: "int", min: 2, max: 200, of: (s) => DICT_METHODS.includes(s.method), hint: GRID },
+    { key: "dir_spacing_deg", label: "spacing °", type: "num", step: 0.25, min: 0.5, max: 15, of: (s) => s.method === "directions", hint: DIR_SPACING },
     { key: "dict_antialias", label: "anti-alias", type: "bool", of: (s) => s.method !== "spherical", hint: ANTIALIAS },
+    { key: "dir_angles", label: "in-plane", type: "int", min: 64, max: 1024, of: (s) => s.method === "directions", hint: DIR_ANGLES },
+    { key: "dir_frequencies", label: "frequencies", type: "int", min: 8, max: 511, of: (s) => s.method === "directions", hint: DIR_FREQS },
     { key: "pca_components", label: "components", type: "int", min: 0, max: 2048, of: (s) => COMPONENT_METHODS.includes(s.method), hint: COMPONENTS },
     { key: "pca_epochs", label: "Oja passes", type: "int", min: 1, max: 16, of: (s) => s.method === "pca", hint: EPOCHS },
     { key: "tpca_sample", label: "sample", type: "int", min: 16, max: 65536, of: (s) => s.method === "2dtpca", hint: SAMPLE },
@@ -166,13 +173,14 @@ export const FIELDS = {
   sweeps: [
     { key: "sweeps", label: "sweeps", type: "int", min: 1, max: 6, hint: "Passes over the region. With more than one, the first is cheap and each later one takes only the patterns no earlier one indexed acceptably; the last runs at the method's own bandwidth (or dictionary grid)." },
     { key: "sweep_method", label: "early by", type: "enum", when: (s) => s.sweeps > 1,
-      options: [["same", "same"], ["spherical", "spherical"], ["dictionary", "dictionary"], ["pca", "dictionary PCA"], ["2dtpca", "2DTPCA"]],
+      options: [["same", "same"], ["spherical", "spherical"], ["dictionary", "dictionary"], ["pca", "dictionary PCA"], ["2dtpca", "2DTPCA"], ["directions", "directions"]],
       hint: "What the sweeps before the last search with. A cheap search first, and the spherical correlation at full bandwidth for what it leaves, is the usual mix." },
     { key: "sweep_bandwidth", label: "first L", type: "int", min: 8, max: 256, of: (s) => s.sweeps > 1 && firstMethod(s) === "spherical", hint: "The first sweep's bandwidth. The sweeps between it and the last are spaced by equal ratios." },
-    { key: "sweep_dict_grid", label: "first grid", type: "int", min: 2, max: 200, of: (s) => s.sweeps > 1 && firstMethod(s) !== "spherical", hint: "The first sweep's dictionary grid. The sweeps between it and the last are spaced by equal ratios." },
+    { key: "sweep_dict_grid", label: "first grid", type: "int", min: 2, max: 200, of: (s) => s.sweeps > 1 && DICT_METHODS.includes(firstMethod(s)), hint: "The first sweep's dictionary grid. The sweeps between it and the last are spaced by equal ratios." },
     { key: "bandwidth", label: "last L", type: "int", min: 8, max: 256, of: (s) => s.sweeps > 2 && firstMethod(s) === "spherical" && s.method !== "spherical", hint: "The bandwidth the sweeps between the first and the last are spaced toward (the last searches by the method above)." },
-    { key: "dict_grid", label: "last grid", type: "int", min: 2, max: 200, of: (s) => s.sweeps > 2 && firstMethod(s) !== "spherical" && s.method === "spherical", hint: "The dictionary grid the sweeps between the first and the last are spaced toward (the last searches by the method above)." },
+    { key: "dict_grid", label: "last grid", type: "int", min: 2, max: 200, of: (s) => s.sweeps > 2 && DICT_METHODS.includes(firstMethod(s)) && !DICT_METHODS.includes(s.method), hint: "The dictionary grid the sweeps between the first and the last are spaced toward (the last searches by the method above)." },
     { key: "dict_antialias", label: "anti-alias", type: "bool", of: (s) => s.sweeps > 1 && firstMethod(s) !== "spherical" && s.method === "spherical", hint: ANTIALIAS },
+    { key: "dir_spacing_deg", label: "spacing °", type: "num", step: 0.25, min: 0.5, max: 15, of: (s) => s.sweeps > 1 && firstMethod(s) === "directions" && s.method !== "directions", hint: DIR_SPACING },
     { key: "pca_components", label: "components", type: "int", min: 0, max: 2048, of: (s) => s.sweeps > 1 && COMPONENT_METHODS.includes(firstMethod(s)) && !COMPONENT_METHODS.includes(s.method), hint: COMPONENTS },
     { key: "pca_epochs", label: "Oja passes", type: "int", min: 1, max: 16, of: (s) => s.sweeps > 1 && firstMethod(s) === "pca" && s.method !== "pca", hint: EPOCHS },
     { key: "tpca_sample", label: "sample", type: "int", min: 16, max: 65536, of: (s) => s.sweeps > 1 && firstMethod(s) === "2dtpca" && s.method !== "2dtpca", hint: SAMPLE },

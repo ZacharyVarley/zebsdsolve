@@ -488,7 +488,7 @@ try {
     const inMore = more.contains(document.getElementById("btn-h5oina")) && more.contains(document.getElementById("btn-json"));
     const shown = () => [...document.querySelectorAll('.fields[data-group="index"] .field')].filter((f) => !f.hidden).map((f) => f.dataset.key).join();
     const pick = async (v) => { const sel = document.querySelector('.field[data-key="method"] select'); sel.value = v; sel.dispatchEvent(new Event("change")); await new Promise((r) => setTimeout(r, 200)); return shown(); };
-    const methods = { spherical: shown(), dictionary: await pick("dictionary"), pca: await pick("pca"), tpca: await pick("2dtpca") };
+    const methods = { spherical: shown(), dictionary: await pick("dictionary"), pca: await pick("pca"), tpca: await pick("2dtpca"), dirs: await pick("directions") };
     await pick("spherical");
     const adv = document.getElementById("index-advanced");
     return { order, bars, inMore, moreHidden: more.hidden, methods, sweepsInAdvanced: adv.contains(document.querySelector('.field[data-key="sweeps"]')),
@@ -496,7 +496,7 @@ try {
       noKeySection: ![...document.querySelectorAll(".sub > summary")].some((s) => s.textContent.trim() === "IPF key"), method: window.ze.settings.method };`);
   check("the menus and the method's parameters are where they belong",
     ui.order[0] === "file-menu" && ui.order[1] === "brand" && ui.bars && ui.inMore && ui.moreHidden
-    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_antialias" && ui.methods.pca === "method,dict_grid,dict_antialias,pca_components,pca_epochs" && ui.methods.tpca === "method,dict_grid,dict_antialias,pca_components,tpca_sample"
+    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_antialias" && ui.methods.pca === "method,dict_grid,dict_antialias,pca_components,pca_epochs" && ui.methods.tpca === "method,dict_grid,dict_antialias,pca_components,tpca_sample" && ui.methods.dirs === "method,dir_spacing_deg,dict_antialias,dir_angles,dir_frequencies"
     && ui.sweepsInAdvanced && ui.noSweepsSection && ui.noKeySection && ui.method === "spherical", JSON.stringify(ui));
   // another colouring from the Index tab: the map and its key follow it
   const keyed = await evaluate(`

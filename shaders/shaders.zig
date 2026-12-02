@@ -34,6 +34,9 @@ pub const pca = common ++ "\n" ++ @embedFile("pca.wgsl");
 /// A dictionary's components in the t-product's algebra (2DTPCA): the transforms along a
 /// pattern's width and along its components, and the projections between them.
 pub const tpca = common ++ "\n" ++ @embedFile("tpca.wgsl");
+/// The direction search: patterns on a polar grid about the pattern centre, the in-plane angle
+/// by FFT, a GEMM per angular frequency against the templates.
+pub const directions = common ++ "\n" ++ @embedFile("directions.wgsl");
 /// Patterns averaged with the neighbours in the map that resemble them (NLPAR).
 pub const nlpar = common ++ "\n" ++ @embedFile("nlpar.wgsl");
 /// Master patterns simulated: beam selection and the depth-integrated Bloch-wave solve. The
@@ -57,6 +60,7 @@ pub const modules = .{
     .{ "mastersph", mastersph },
     .{ "pca", pca },
     .{ "tpca", tpca },
+    .{ "directions", directions },
     .{ "nlpar", nlpar },
     .{ "simulate", simulate },
     .{ "cellview", cellview },

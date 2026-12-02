@@ -265,6 +265,18 @@ def main():
           f"{100 * same.mean():.1f} % the same; {whole[0] if whole else ''}")
     s.configure(method="spherical", binning=1, refine=True, pca_components=0)
 
+    # the direction search: the base of the Hopf grid of O (281 directions 2.5° apart), every
+    # in-plane angle by FFT, each pattern about its own pattern centre
+    s.configure(method="directions")
+    rdr = s.index()
+    disr = np.degrees(s.disorientation(rdr["quaternions"].reshape(-1, 4), q_true))
+    said = [e["text"] for e in s.events() if e["kind"] == "log" and e["text"].startswith("directions:")]
+    check("the direction search recovers the orientations", np.median(disr) < 0.2 and (disr < 1).mean() > 0.9 and len(said) == 1 and "Hopf grid of O" in said[0],
+          f"median {np.median(disr):.3f}°, within 1°: {100 * (disr < 1).mean():.0f} %; {said[0] if said else ''}")
+    s.index()
+    check("its templates are built once", not any(e["text"].startswith("directions:") for e in s.events() if e["kind"] == "log"))
+    s.configure(method="spherical")
+
     # the static background as the patterns' own average: random orientations average flat
     s.configure(static_background="average")
     ra = s.index()
@@ -1040,12 +1052,12 @@ def main():
     w.set_geometry(pc=g["pc"], sample_tilt_deg=g["sample_tilt_deg"], detector_tilt_deg=g["detector_tilt_deg"], px_um=0)
     w.configure(clahe=True)
     within = {}
-    for label, cfg in [("spherical", dict(method="spherical")), ("pca", dict(method="pca")), ("2dtpca", dict(method="2dtpca")), ("256", dict(method="pca", pca_components=256)), ("point", dict(method="pca", pca_components=0, dict_antialias=False))]:
+    for label, cfg in [("spherical", dict(method="spherical")), ("pca", dict(method="pca")), ("2dtpca", dict(method="2dtpca")), ("directions", dict(method="directions")), ("256", dict(method="pca", pca_components=256)), ("point", dict(method="pca", pca_components=0, dict_antialias=False))]:
         w.configure(**cfg)
         dn = np.degrees(w.disorientation(w.index()["quaternions"].reshape(-1, 4), q_ref))
         within[label] = float((dn < 1).mean())
     w.close()
-    check("the dictionary's components find under noise what the correlation finds", within["pca"] > within["spherical"] - 0.02 and within["2dtpca"] > within["spherical"] - 0.02 and within["256"] < within["pca"] - 0.2 and within["point"] < within["pca"] - 0.02,
+    check("the dictionary's components find under noise what the correlation finds", within["pca"] > within["spherical"] - 0.02 and within["2dtpca"] > within["spherical"] - 0.02 and within["directions"] > within["spherical"] - 0.02 and within["256"] < within["pca"] - 0.2 and within["point"] < within["pca"] - 0.02,
           "within 1° of kikuchipy's: " + ", ".join(f"{k} {100 * v:.1f} %" for k, v in within.items()))
 
     # a region of interest, then the fits from a wrong pattern centre

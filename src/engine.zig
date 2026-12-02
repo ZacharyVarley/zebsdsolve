@@ -35,6 +35,8 @@ const spherical = @import("spherical.zig");
 const detector = @import("detector.zig");
 const pca_mod = @import("pca.zig");
 const tpca_mod = @import("tpca.zig");
+const hopf_mod = @import("hopf.zig");
+const directions_mod = @import("directions.zig");
 const nlpar_mod = @import("nlpar.zig");
 const crystal_mod = @import("sim/crystal.zig");
 const simulate_mod = @import("simulate.zig");
@@ -226,6 +228,8 @@ pub const Phase = struct {
     pca_coef: Buf = .{},
     tpca: tpca_mod.Bases = .{},
     pca_key: ?PcaKey = null,
+    /// the direction search's templates (directions.zig)
+    dirs: directions_mod.Dict = .{},
     /// dictionaries of other grids (sweeps alternate between a few), set aside whole
     spare: [3]Dictionary = .{ .{}, .{}, .{} },
     spare_next: usize = 0,
@@ -269,6 +273,7 @@ pub const Phase = struct {
         g.release(&self.pca_w);
         g.release(&self.pca_coef);
         self.tpca.release(g);
+        self.dirs.release(g);
         const gpa = g.gpa;
         for (0..2) |k| {
             g.release(&self.det[k].buf);
@@ -366,7 +371,7 @@ pub const Tune = struct {
         return switch (method) {
             .spherical => if (bandwidth <= 32) 8192 else if (bandwidth <= 64) 4096 else if (bandwidth <= 128) 1024 else 128,
             .dictionary => if (dict_grid <= 30) 1024 else 256,
-            .pca, .@"2dtpca" => 4096,
+            .pca, .@"2dtpca", .directions => 4096,
         };
     }
 
@@ -605,6 +610,7 @@ pub const Engine = struct {
     det: detector.Detector,
     pca: pca_mod.Pca,
     tpca: tpca_mod.Tpca,
+    dirs: directions_mod.Directions,
     /// per level: the batch as uploaded, the batch filtered (n · h · w f32), its items
     /// ((t, pattern index) each), the static background and what it was made for
     raw: [2]Buf = .{ .{}, .{} },
@@ -718,13 +724,14 @@ pub const Engine = struct {
     pub fn create(gpa: Allocator, dev: *gpu_mod.Backend.Device) !*Engine {
         const self = try gpa.create(Engine);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .dev = dev, .g = undefined, .events = .{ .gpa = gpa }, .sp = undefined, .prep = undefined, .det = undefined, .pca = undefined, .tpca = undefined, .nl = undefined };
+        self.* = .{ .gpa = gpa, .dev = dev, .g = undefined, .events = .{ .gpa = gpa }, .sp = undefined, .prep = undefined, .det = undefined, .pca = undefined, .tpca = undefined, .dirs = undefined, .nl = undefined };
         self.g = try Gpu.init(gpa, dev);
         self.sp = spherical.Spherical.init(&self.g);
         self.prep = prep_mod.Prep.init(&self.g);
         self.det = detector.Detector.init(&self.g);
         self.pca = pca_mod.Pca.init(&self.g);
         self.tpca = tpca_mod.Tpca.init(&self.g);
+        self.dirs = directions_mod.Directions.init(&self.g);
         self.nl = nlpar_mod.Nlpar.init(&self.g);
         return self;
     }
@@ -741,6 +748,7 @@ pub const Engine = struct {
         self.det.deinit();
         self.pca.deinit();
         self.tpca.deinit();
+        self.dirs.deinit();
         self.nl.deinit();
         self.nl_cells.deinit(gpa);
         self.nl_index.deinit(gpa);
@@ -2613,6 +2621,30 @@ pub const Engine = struct {
         self.events.log("dictionary 2DTPCA: {d} × {d} = {d} coefficients hold {d:.1} % of its variance ({d} of {d} a frequency along the width, then {d} of {d} along those; learned from {d} of its {d} entries)", .{ k, pc, kept, 100 * held, k, h, pc, w, sample, total });
     }
 
+    /// The phase's direction templates (directions.zig): the base of the Hopf grid of its
+    /// rotations (hopf.zig) whose mesh is nearest `dir_spacing_deg`, in the phase's own frame,
+    /// simulated at the reference detector position `t` (the search's level). Kept until the
+    /// master, the geometry or the settings change.
+    fn prepareDirections(self: *Engine, p: *Phase, lv: Level, fr: spherical.Frame, t: [3]f32) !void {
+        const s = &self.set;
+        const gpa = self.gpa;
+        const step = std.math.degreesToRadians(s.dir_spacing_deg);
+        const mt = try hopf_mod.match(p.master.rotations());
+        const f = hopf_mod.frequencyFor(mt.group, step);
+        const key: directions_mod.Key = .{ .f = f, .n = @intFromEnum(mt.group), .mo = s.dir_angles, .kmax = s.dir_frequencies, .antialias = s.dict_antialias, .level = @intFromEnum(lv), .serial = p.serial[@intFromEnum(lv)], .h = fr.pat_h, .w = fr.pat_w, .mask = fr.mask, .t = t, .c = .{ fr.c0[0], fr.c0[1], fr.c0[2], fr.c1[0], fr.c1[1], fr.c1[2], fr.c2[0], fr.c2[1], fr.c2[2] } };
+        if (p.dirs.key) |old| {
+            if (std.meta.eql(old, key)) return;
+        }
+        const dirs = try hopf_mod.directions(gpa, mt.group, f);
+        defer gpa.free(dirs);
+        // into the phase's frame: its rotations are A H A⁻¹
+        for (dirs) |*d| d.* = hopf_mod.rotate(mt.a, d.*);
+        const actual = hopf_mod.spacing(mt.group, f);
+        try self.dirs.build(&self.det, p.det[@intFromEnum(lv)], fr, t, dirs, actual, s.dict_antialias, s.dir_angles, s.dir_frequencies, &p.dirs);
+        p.dirs.key = key;
+        self.events.log("directions: the Hopf grid of {s} at frequency {d}, {d} directions {d:.2}° apart{s}; {d} rings of {d}, angular frequencies 0 to {d}, {d} in-plane angles {d:.2}° apart", .{ @tagName(mt.group), f, p.dirs.n, std.math.radiansToDegrees(actual), if (s.dict_antialias) ", anti-aliased" else "", p.dirs.r, p.dirs.m, p.dirs.k - 1, p.dirs.mo, 360.0 / @as(f64, @floatFromInt(p.dirs.mo)) });
+    }
+
     // ── the batch ──
 
     /// What a search runs with outside a sweep: the settings' method, bandwidth and dictionary.
@@ -2689,6 +2721,8 @@ pub const Engine = struct {
             for (self.phases.items) |*p| try self.preparePca(p, prm.dict_grid, ls, try self.frame(ls), t_avg);
         } else if (prm.method == .@"2dtpca") {
             for (self.phases.items) |*p| try self.prepareTpca(p, prm.dict_grid, ls, try self.frame(ls), t_avg);
+        } else if (prm.method == .directions) {
+            for (self.phases.items) |*p| try self.prepareDirections(p, ls, try self.frame(ls), t_avg);
         }
         // (what chance gives is measured once for the scan, before this batch's patterns go up:
         // it uses the same buffers)
@@ -2757,6 +2791,10 @@ pub const Engine = struct {
                 try self.det.dictBegin(n);
                 self.pca.match(p.pca_coef.at(1), self.pca.y, n, k, total, 0, self.det.dict_best);
                 self.det.seedDict(fr_r, self.items_gpu[@intFromEnum(lr)], p.dict_gpu, n);
+            } else if (prm.method == .directions) {
+                g.ensure(&self.peaks.items[pi], @as(u64, n) * 32);
+                self.dirs.search(&p.dirs, fr_s, self.items_gpu[@intFromEnum(ls)], self.pats[@intFromEnum(ls)], n, self.peaks.items[pi]);
+                self.det.seed(fr_r, self.items_gpu[@intFromEnum(lr)], self.peaks.items[pi], 0, n);
             } else if (prm.method == .@"2dtpca") {
                 const k = p.pca_key.?.kept;
                 const total: u32 = @intCast(p.dict.len / 4);
@@ -2881,11 +2919,11 @@ pub const Engine = struct {
         if (n_ph == 0) return error.NoPhases;
         // the key: the settings with those that do not touch a score put aside
         var k = s.*;
-        inline for (.{ "batch", "tile_mb", "refine_pixels", "wg_fft", "wg_refine", "sweeps", "sweep_bandwidth", "sweep_dict_grid", "bandwidth", "dict_grid", "fit_bandwidth", "fit_grid", "refine_iters", "sim_halfw", "sim_rank", "pc_steps", "pc_steps_z", "pc_levels", "pc_top_k", "pca_components", "pca_epochs", "tpca_sample", "pc_nms", "toy_seed", "toy_rows", "toy_cols", "toy_height", "toy_width", "toy_grains", "toy_noise_seed" }) |f| @field(k, f) = 0;
+        inline for (.{ "batch", "tile_mb", "refine_pixels", "wg_fft", "wg_refine", "sweeps", "sweep_bandwidth", "sweep_dict_grid", "bandwidth", "dict_grid", "fit_bandwidth", "fit_grid", "refine_iters", "sim_halfw", "sim_rank", "pc_steps", "pc_steps_z", "pc_levels", "pc_top_k", "pca_components", "pca_epochs", "tpca_sample", "dir_angles", "dir_frequencies", "pc_nms", "toy_seed", "toy_rows", "toy_cols", "toy_height", "toy_width", "toy_grains", "toy_noise_seed" }) |f| @field(k, f) = 0;
         inline for (.{ "toy_counts", "toy_spread_deg", "toy_blank", "toy_background_sigma", "toy_gain", "toy_bias", "toy_read_noise", "toy_row_noise", "toy_psf", "toy_spot", "toy_brightness_spread" }) |f| @field(k, f) = 0;
         k.toy_bits = 0;
         k.toy_contrast = 1;
-        inline for (.{ "accept_z", "accept_nmi", "accept_step_deg", "refine_step", "pc_span", "pc_span_z", "pc_shrink", "pc_gate", "pc_kde_sigma", "pc_inlier_radius", "pc_z_min" }) |f| @field(k, f) = 0;
+        inline for (.{ "dir_spacing_deg", "accept_z", "accept_nmi", "accept_step_deg", "refine_step", "pc_span", "pc_span_z", "pc_shrink", "pc_gate", "pc_kde_sigma", "pc_inlier_radius", "pc_z_min" }) |f| @field(k, f) = 0;
         k.method = .spherical;
         k.sweep_method = .same;
         k.dict_antialias = false;
@@ -3129,8 +3167,9 @@ pub const Engine = struct {
                     .dictionary => "dictionary, grid",
                     .pca => "dictionary PCA, grid",
                     .@"2dtpca" => "2DTPCA, grid",
+                    .directions => "directions, step (0.01°)",
                 },
-                if (sw.method == .spherical) sw.bandwidth else sw.dict_grid,
+                if (sw.method == .spherical) sw.bandwidth else if (sw.method == .directions) @as(u32, @intFromFloat(@round(100 * s.dir_spacing_deg))) else sw.dict_grid,
                 self.index_cells.len - keep,                                      self.index_cells.len,
                 keep,
             });

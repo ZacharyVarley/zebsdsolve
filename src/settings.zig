@@ -7,9 +7,9 @@ const std = @import("std");
 
 pub const Static = enum { none, average, file };
 pub const Background = enum { none, subtract, divide };
-pub const Method = enum { spherical, dictionary, pca, @"2dtpca" };
+pub const Method = enum { spherical, dictionary, pca, @"2dtpca", directions };
 /// What the sweeps before the last search with: the last one's method, or one of their own.
-pub const SweepMethod = enum { same, spherical, dictionary, pca, @"2dtpca" };
+pub const SweepMethod = enum { same, spherical, dictionary, pca, @"2dtpca", directions };
 pub const PhaseBy = enum { nmi, ncc };
 /// How the fit patterns' scores under the candidate pattern centres become one choice.
 pub const PcVote = enum { ballots, mean };
@@ -412,6 +412,9 @@ pub const Settings = struct {
     ///   2dtpca      the same with 2DTPCA's components (tpca.zig): the t-product's along the
     ///               pattern's width, then along those components, learned from a far smaller
     ///               sample (`tpca_sample`)
+    ///   directions  a template per crystal direction at the pattern centre, from a Hopf grid's
+    ///               base (hopf.zig), every in-plane angle about the pattern centre at once by
+    ///               FFT (directions.zig); each pattern sampled about its own pattern centre
     method: Method = .spherical,
     /// Dictionary: orientations sampled on a cubochoric grid of this many points per half edge.
     /// Neighbours are about 120° / dict_grid apart (3° at 40; the cube's map onto rotations
@@ -426,6 +429,16 @@ pub const Settings = struct {
     /// best entry found the orientation within 3° for 84 % of the patterns where entries at their
     /// orientation alone found it for 76 %, and the means need a third of the components.
     dict_antialias: bool = true,
+    /// Directions: their spacing, degrees. The Hopf grid of the phase's rotations whose mesh is
+    /// nearest that spacing is taken (its frequency and count are logged).
+    dir_spacing_deg: f64 = 2.5,
+    /// Directions: in-plane angles scored about the pattern centre, a power of two (256: 1.4°
+    /// apart).
+    dir_angles: u32 = 256,
+    /// Directions: the angular frequencies of each ring about the pattern centre kept, 0 … this
+    /// (below half the in-plane angles). Finer detail far from the pattern centre needs more;
+    /// the cost grows in proportion.
+    dir_frequencies: u32 = 64,
     /// Patterns read and indexed per step.
     batch: u32 = 256,
 
@@ -541,6 +554,9 @@ pub const Settings = struct {
         if (self.sweeps < 1 or self.sweeps > 6) return error.BadSetting;
         if ((self.pca_components != 0 and (self.pca_components < 4 or self.pca_components > 2048)) or self.pca_epochs < 1 or self.pca_epochs > 16) return error.BadSetting;
         if (self.tpca_sample < 16 or self.tpca_sample > 65536) return error.BadSetting;
+        if (!(self.dir_spacing_deg >= 0.5 and self.dir_spacing_deg <= 15)) return error.BadSetting;
+        if (self.dir_angles < 64 or self.dir_angles > 1024 or (self.dir_angles & (self.dir_angles - 1)) != 0) return error.BadSetting;
+        if (self.dir_frequencies < 8 or 2 * self.dir_frequencies >= self.dir_angles) return error.BadSetting;
         if (self.sweep_bandwidth < 8 or self.sweep_bandwidth > 256 or self.sweep_dict_grid < 2 or self.sweep_dict_grid > 200) return error.BadSetting;
         if (self.nlpar_radius < 1 or self.nlpar_iterations < 1 or self.nlpar_radius * self.nlpar_iterations > 8 or !(self.nlpar_lambda > 0)) return error.BadSetting;
         if (@abs(self.scan_x_sign) != 1 or @abs(self.scan_y_sign) != 1) return error.BadSetting;
@@ -561,6 +577,7 @@ pub const Settings = struct {
             .dictionary => .dictionary,
             .pca => .pca,
             .@"2dtpca" => .@"2dtpca",
+            .directions => .directions,
         };
         const f = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(self.sweeps - 1));
         const between = struct {

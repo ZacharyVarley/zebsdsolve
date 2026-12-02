@@ -452,7 +452,7 @@ const SIM_SUMMARY_SIZE = 56;
 const INDEX_STATUS = [["sweep", "u32", 0], ["sweeps", "u32", 4], ["bandwidth", "u32", 8], ["dictGrid", "u32", 12],
   ["done", "u64", 16], ["total", "u64", 24], ["region", "u64", 32], ["accepted", "u64", 40], ["methodId", "u32", 48]];
 const INDEX_STATUS_SIZE = 56;
-export const METHODS = ["spherical", "dictionary", "pca", "2dtpca"];
+export const METHODS = ["spherical", "dictionary", "pca", "2dtpca", "directions"];
 
 export const LAUE = [null, "-1", "2/m", "mmm", "4/m", "4/mmm", "-3", "-3m", "6/m", "6/mmm", "m-3", "m-3m"];
 export const POINT_GROUPS = [null, "1", "-1", "2", "m", "2/m", "222", "mm2", "mmm", "4", "-4", "4/m", "422", "4mm", "-42m", "4/mmm",

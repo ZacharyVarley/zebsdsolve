@@ -286,6 +286,25 @@ pub const Detector = struct {
         self.run("seed_dict", self.params(.{}, fr, n), (n + 63) / 64, &.{ self.poses.at(10), items.at(17), dict_q.at(19), self.dict_best.at(20) });
     }
 
+    /// Record: the direction search's templates [t0, t0 + nt) into `sims` (nt · rings ·
+    /// samples, directions.zig): the master on a polar grid about the pattern centre, rings
+    /// rho0 apart in gnomonic units, the ray a + ρ (cos θ e1 + sin θ e2), each template the mean
+    /// over its `nsub` orientations in `quats` (detector.wgsl dir_templates).
+    pub fn dirTemplates(self: *Detector, m: MasterGpu, fr: Frame, a: [3]f32, e1: [3]f32, e2: [3]f32, rho0: f32, quats: Buf, nsub: u32, t0: u32, nt: u32, rings: u32, samples: u32) void {
+        const total: u64 = @as(u64, nt) * rings * samples;
+        self.g.ensure(&self.sims, total * 4);
+        var p = self.params(m, fr, nt);
+        p.c0 = .{ e2[0], e2[1], e2[2], 0 };
+        p.c1 = .{ e1[0], e1[1], e1[2], 0 };
+        p.c2 = .{ a[0], a[1], a[2], 0 };
+        p.n_dict = rings;
+        p.n_exp = samples;
+        p.dict0 = nsub;
+        p.out0 = t0;
+        p.lodx[1] = rho0;
+        self.run("dir_templates", p, @intCast((total + 255) / 256), &.{ m.buf.at(1), self.sims.at(4), quats.at(19) });
+    }
+
     /// Record: reset the dictionary's running best for `n_exp` patterns.
     pub fn dictBegin(self: *Detector, n_exp: u32) !void {
         const g = self.g;

@@ -24,6 +24,7 @@
 //                 record, stamped with its batch's number
 //   nmi           normalized mutual information between each item's pattern and simulation
 //   sim_norm      zero mean and unit norm of simulated patterns under the mask
+//   dir_templates the direction search's templates on its polar grid (directions.zig)
 //
 // Experimental patterns arrive already zero-mean and unit-norm under the mask (prep.wgsl) and
 // zero outside it, so NCC = Σ (I − Ī) b / |I − Ī|.
@@ -116,12 +117,17 @@ fn in_mask(row: f32, col: f32) -> bool {
 // (`lod`), not each item's own: a fit that moves a pattern's source or the detector does not
 // move a pixel from one smoothing to the next, and its score stays smooth.
 fn level_of(row: u32, col: u32) -> u32 {
+    let dr = f32(row) - dp.lod.x;
+    let dc = f32(col) - dp.lod.y;
+    return level_at(dr * dr + dc * dc);
+}
+
+// The same for a point of the detector `in2` (squared pixels) from the pattern centre.
+fn level_at(in2: f32) -> u32 {
     let lo = i32(dp.lods.x);
     let hi = i32(dp.lods.y);
     if (hi <= lo) { return 0u; }
-    let dr = f32(row) - dp.lod.x;
-    let dc = f32(col) - dp.lod.y;
-    let d = dr * dr + dc * dc + dp.lod.z * dp.lod.z;
+    let d = in2 + dp.lod.z * dp.lod.z;
     let k2 = dp.lod.z * dp.lod.w / (d * sqrt(d));
     let s2 = dp.lods.w * max(k2 - 1.0, 0.0) / 12.0 + dp.lodx.x * k2;
     var j = -1;
@@ -346,6 +352,32 @@ fn project_antialias(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invoc
         }
     }
     sims[tid] = acc * (1.0 / 27.0);
+}
+
+// Templates of the direction search (directions.zig): the master on a polar grid about the
+// pattern centre, ring j at gnomonic radius (j + ½) ρ0 (lodx.y), n_exp samples a ring and n_dict
+// rings, the ray c2 + ρ (cos θ c1 + sin θ c0) (here c2 is the pattern centre's ray and c1, c0 an
+// orthonormal pair across it), the master's smoothing as a detector pixel that far from the
+// pattern centre reads it. Template t (from out0) is the mean over its dict0 sub-orientations,
+// dict_q[t · dict0 + s] (the anti-aliasing over its direction step).
+@compute @workgroup_size(256)
+fn dir_templates(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let id = flat_id(wid, lid, dp.grid_x, 256u);
+    let per = dp.n_dict * dp.n_exp;
+    if (id >= dp.n_items * per) { return; }
+    let t = dp.out0 + id / per;
+    let s = id % per;
+    let j = s / dp.n_exp;
+    let rho = (f32(j) + 0.5) * dp.lodx.y;
+    let th = TAU * f32(s % dp.n_exp) / f32(dp.n_exp);
+    let u = normalize(dp.c2.xyz + rho * (cos(th) * dp.c1.xyz + sin(th) * dp.c0.xyz));
+    let x = rho * dp.lod.z;
+    let l = level_at(x * x);
+    var acc = 0.0;
+    for (var i = 0u; i < dp.dict0; i = i + 1u) {
+        acc = acc + master_at(qrot(dict_q[t * dp.dict0 + i], u), l);
+    }
+    sims[id] = acc / f32(dp.dict0);
 }
 
 @compute @workgroup_size(64)
