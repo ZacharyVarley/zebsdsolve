@@ -215,8 +215,8 @@ pub const Phase = struct {
     work: [2][]f32 = .{ &.{}, &.{} },
     baked: [2]?BakeKey = .{ null, null },
     serial: [2]u32 = .{ 0, 0 },
-    /// dictionary orientations (4 f32 each) in the phase's fundamental zone, and on the device;
-    /// each entry's change over a third of a grid step along each cubochoric axis (detector.wgsl
+    /// dictionary orientations (4 f32 each, a Hopf grid's), and on the device; each entry's
+    /// change over a third of a grid step along the grid's three axes (detector.wgsl
     /// project_antialias), on the device
     dict: []f32 = &.{},
     dict_gpu: Buf = .{},
@@ -2338,11 +2338,13 @@ pub const Engine = struct {
         }
     }
 
-    /// The phase's dictionary: points of a cubochoric grid of N per half edge whose
-    /// orientation is its own fundamental-zone representative, each with how its orientation
-    /// changes over a third of a step along each cubochoric axis (a central difference, held
-    /// inside the cube), by which project_antialias takes the mean of 27 simulations over the
-    /// step.
+    /// The phase's dictionary: a Hopf grid of its rotations (hopf.zig, Zachary Varley's
+    /// zxtalori), every orientation of SO(3) modulo them once and never cut at the zone's
+    /// boundary, at the frequency whose count is nearest what a cubochoric grid of N points per
+    /// half edge holds, (2N + 1)³ / |rotations|. Each entry comes with its change over a third of
+    /// a step along the grid's three axes, two across its direction (q z) and one along its
+    /// fibre (about the sample's z), by which project_antialias takes the mean of 27 simulations
+    /// over its cell.
     fn prepareDictionary(self: *Engine, p: *Phase, N: u32) !void {
         const gpa = self.gpa;
         if (p.dict_grid == N and p.dict.len != 0) return;
@@ -2351,40 +2353,30 @@ pub const Engine = struct {
         var list: std.ArrayList(f32) = .empty;
         defer list.deinit(gpa);
         const ops = p.master.rotations();
-        const a = rot.cubochoric_half_edge;
-        const nf: f64 = @floatFromInt(N);
-        var i: i64 = -@as(i64, N);
-        while (i <= N) : (i += 1) {
-            var j: i64 = -@as(i64, N);
-            while (j <= N) : (j += 1) {
-                var k: i64 = -@as(i64, N);
-                while (k <= N) : (k += 1) {
-                    const q = rot.qstd(rot.fromCubochoric(.{ a * @as(f64, @floatFromInt(i)) / nf, a * @as(f64, @floatFromInt(j)) / nf, a * @as(f64, @floatFromInt(k)) / nf }));
-                    var in_fz = true;
-                    for (ops[1..]) |g| {
-                        if (@abs(rot.qmul(g, q)[0]) > q[0] + 1e-9) {
-                            in_fz = false;
-                            break;
-                        }
-                    }
-                    if (!in_fz) continue;
-                    for (q) |c| try list.append(gpa, @floatCast(c));
-                    const cu: rot.Vec3 = .{ a * @as(f64, @floatFromInt(i)) / nf, a * @as(f64, @floatFromInt(j)) / nf, a * @as(f64, @floatFromInt(k)) / nf };
-                    const third = a / (3 * nf);
-                    for (0..3) |ax| {
-                        var up = cu;
-                        var down = cu;
-                        up[ax] = @min(cu[ax] + third, a);
-                        down[ax] = @max(cu[ax] - third, -a);
-                        var qu = rot.fromCubochoric(up);
-                        var qd = rot.fromCubochoric(down);
-                        // (on the entry's side of the sphere of quaternions)
-                        if (qdot4(qu, q) < 0) qu = .{ -qu[0], -qu[1], -qu[2], -qu[3] };
-                        if (qdot4(qd, q) < 0) qd = .{ -qd[0], -qd[1], -qd[2], -qd[3] };
-                        const f = third / (up[ax] - down[ax]);
-                        for (0..4) |c| try list.append(gpa, @floatCast((qu[c] - qd[c]) * f));
-                    }
-                }
+        const mt = try hopf_mod.match(ops);
+        const side: u64 = 2 * @as(u64, N) + 1;
+        const f = hopf_mod.frequencyForCount(mt.group, side * side * side / ops.len);
+        const pts = try hopf_mod.points(gpa, mt.group, f);
+        defer gpa.free(pts);
+        const across = hopf_mod.spacing(mt.group, f);
+        const along = 2 * std.math.pi / @as(f64, @floatFromInt(hopf_mod.fibreCount(hopf_mod.rootOf(mt.group), f)));
+        try list.ensureTotalCapacity(gpa, 16 * pts.len);
+        for (pts) |q_std| {
+            // into the phase's frame: its rotations are A H A⁻¹
+            const q = rot.qmul(mt.a, q_std);
+            const n = rot.qapply(q, .{ 0, 0, 1 });
+            var t1 = rot.cross(n, .{ 0, 0, 1 });
+            if (rot.norm(t1) < 1e-6) t1 = .{ 1, 0, 0 };
+            t1 = rot.normalize(t1);
+            const t2 = rot.cross(n, t1);
+            // d/dε of exp(ε t) q (turning q z across) and of q exp(ε z) (along the fibre), a
+            // third of a step
+            const j1 = rot.qmul(.{ 0, t1[0], t1[1], t1[2] }, q);
+            const j2 = rot.qmul(.{ 0, t2[0], t2[1], t2[2] }, q);
+            const j3 = rot.qmul(q, .{ 0, 0, 0, 1 });
+            for (q) |c| list.appendAssumeCapacity(@floatCast(c));
+            for ([_]rot.Quat{ j1, j2, j3 }, [_]f64{ across, across, along }) |jq, st| {
+                for (jq) |c| list.appendAssumeCapacity(@floatCast(c * st / 6));
             }
         }
         const n_e = list.items.len / 16;
@@ -2413,7 +2405,7 @@ pub const Engine = struct {
         self.g.writeSlice(p.dict_gpu, 0, f32, p.dict);
         self.g.ensure(&p.dict_jac, jac.len * 4);
         self.g.writeSlice(p.dict_jac, 0, f32, jac);
-        self.events.log("dictionary: {d} orientations for the rotations {s} (grid {d})", .{ p.dict.len / 4, p.master.rotation.rotationName(), N });
+        self.events.log("dictionary: the Hopf grid of {s} at frequency {d}, {d} orientations ({d:.2}° across the direction, {d:.2}° along the fibre; grid {d}'s size)", .{ @tagName(mt.group), f, p.dict.len / 4, std.math.radiansToDegrees(across), std.math.radiansToDegrees(along), N });
     }
 
     /// The phase's dictionary as its leading components: learned by Oja's rule from a sample of

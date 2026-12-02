@@ -416,14 +416,16 @@ pub const Settings = struct {
     ///               base (hopf.zig), every in-plane angle about the pattern centre at once by
     ///               FFT (directions.zig); each pattern sampled about its own pattern centre
     method: Method = .spherical,
-    /// Dictionary: orientations sampled on a cubochoric grid of this many points per half edge.
-    /// Neighbours are about 120° / dict_grid apart (3° at 40; the cube's map onto rotations
-    /// stretches it by up to half again in places).
+    /// Dictionary: its size. The orientations are a Hopf grid of the phase's rotations
+    /// (hopf.zig, Zachary Varley's zxtalori), every orientation modulo them once and never cut at
+    /// the zone's boundary, as many as a cubochoric grid of this many points per half edge holds,
+    /// (2 · dict_grid + 1)³ / |rotations|: at 50, 43,700 orientations of a cubic phase, 2.2°
+    /// apart across the direction and 2.9° along the fibre (the log gives each).
     dict_grid: u32 = 50,
     /// Anti-aliasing of the dictionary in orientation: each entry is the mean of 3 × 3 × 3
     /// simulations spread over its grid step (its orientation and those a third of a step from
-    /// it along each cubochoric axis and their combinations), a box filter before the grid
-    /// samples, rather than the simulation at its orientation alone. A pattern's orientation
+    /// it along the grid's three axes and their combinations: two across its direction, one along
+    /// its fibre), a box filter before the grid samples, rather than the simulation at its orientation alone. A pattern's orientation
     /// lies anywhere within the step; the mean is the template that correlates best with it on
     /// the whole. On the nickel scan with read noise of 14 levels added (CLAHE on, grid 40) the
     /// best entry found the orientation within 3° for 84 % of the patterns where entries at their

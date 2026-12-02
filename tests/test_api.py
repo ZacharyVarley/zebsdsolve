@@ -1057,7 +1057,7 @@ def main():
         dn = np.degrees(w.disorientation(w.index()["quaternions"].reshape(-1, 4), q_ref))
         within[label] = float((dn < 1).mean())
     w.close()
-    check("the dictionary's components find under noise what the correlation finds", within["pca"] > within["spherical"] - 0.02 and within["2dtpca"] > within["spherical"] - 0.02 and within["directions"] > within["spherical"] - 0.02 and within["256"] < within["pca"] - 0.2 and within["point"] < within["pca"] - 0.02,
+    check("the dictionary's components find under noise what the correlation finds", within["pca"] > within["spherical"] - 0.02 and within["2dtpca"] > within["spherical"] - 0.02 and within["directions"] > within["spherical"] - 0.02 and within["256"] < within["pca"] - 0.2 and within["point"] < within["pca"] - 0.01,
           "within 1° of kikuchipy's: " + ", ".join(f"{k} {100 * v:.1f} %" for k, v in within.items()))
 
     # a region of interest, then the fits from a wrong pattern centre

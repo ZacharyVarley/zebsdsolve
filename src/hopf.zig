@@ -10,6 +10,10 @@
 //! on the left (q = p⁻¹), so the direction at the fibre's axis is q z = R⁻¹ c⁻¹ v, and the
 //! direction search's in-plane angle is the fibre: its directions are exactly the grid's base.
 //!
+//! `points` is the whole grid, for dictionaries of orientations: per orbit of nodes and coset,
+//! n / k fibre rotations (n per full fibre, k the node's stabilizer order), alternate layers of
+//! the mesh staggered by half a spin step, so every orientation of SO(3)/H appears once.
+//!
 //! The groups are in zxtalori's standard frames (z the main axis, x a two-fold); `match` finds
 //! which one a phase's rotations are and the rotation A with phase = A H A⁻¹, and the directions
 //! are returned in the phase's own frame. C1 (no symmetry) is added, on the icosahedral root.
@@ -18,6 +22,8 @@ const pi: f64 = std.math.pi;
 
 pub const Group = enum { C1, C2, C3, C4, C6, D2, D3, D4, D6, T, O, I };
 pub const max_frequency: u32 = 512;
+/// The most orientations `points` makes (zxtalori's limit).
+pub const max_count: u64 = 10_000_000;
 
 const Q = [4]f64;
 pub const V = [3]f64;
@@ -73,6 +79,37 @@ pub fn nodeCount(root: Group, f: u32) u32 {
             return total;
         },
     }
+}
+
+/// Rotations per full fibre, n, of the root grid.
+pub fn fibreCount(root: Group, f: u32) u32 {
+    return switch (root) {
+        .O => if (f < 6) 4 * f else 4 * f - 12 * ((2 * f + 9) / 18),
+        .I => 5 * f,
+        else => 6 * ((4 * f + 5) / 6),
+    };
+}
+
+/// Orientations of the frequency-f grid of a group: n |V| / |H|.
+pub fn count(group: Group, f: u32) u64 {
+    const root = rootOf(group);
+    return @as(u64, fibreCount(root, f)) * nodeCount(root, f) / order(group);
+}
+
+/// The frequency whose grid's count is nearest `target` by ratio (counts are not monotonic in f
+/// for O and its subgroups).
+pub fn frequencyForCount(group: Group, target: u64) u32 {
+    var best: u32 = 1;
+    var score = std.math.inf(f64);
+    for (1..max_frequency + 1) |i| {
+        const n: f64 = @floatFromInt(count(group, @intCast(i)));
+        const s = @abs(@log(n / @as(f64, @floatFromInt(@max(target, 1)))));
+        if (s < score) {
+            score = s;
+            best = @intCast(i);
+        }
+    }
+    return best;
 }
 
 /// The frequency whose mesh spacing (√(4π / nodes), radians) is nearest `step` by ratio.
@@ -356,14 +393,26 @@ const Chamber = struct {
     }
 };
 
+const Base = struct {
+    nodes: []V,
+    /// rows of the flat face lattice from the nearest vertex, or for D6 rings from the nearest pole
+    layers: []u32,
+    fn deinit(b: Base, gpa: std.mem.Allocator) void {
+        gpa.free(b.nodes);
+        gpa.free(b.layers);
+    }
+};
+
 /// The area-mapped frequency-f nodes of every face, each shared node once.
-fn polyhedralBase(gpa: std.mem.Allocator, root: Group, f: u32) ![]V {
+fn polyhedralBase(gpa: std.mem.Allocator, root: Group, f: u32) !Base {
     const ico = root == .I;
     const v = vertices(ico);
     const faces: []const [3]u8 = if (ico) &ico_faces else &octa_faces;
     const chamber = Chamber.init(ico, v);
     const nodes = try gpa.alloc(V, nodeCount(root, f));
     errdefer gpa.free(nodes);
+    const layers = try gpa.alloc(u32, nodes.len);
+    errdefer gpa.free(layers);
     // a node is identified exactly by its nonzero barycentric weights on polyhedron vertices
     var seen = std.AutoHashMap([6]u16, void).init(gpa);
     defer seen.deinit();
@@ -395,22 +444,27 @@ fn polyhedralBase(gpa: std.mem.Allocator, root: Group, f: u32) ![]V {
                     for (0..3) |e| x[e] += b * v[face[m]][e];
                 }
                 nodes[at] = chamber.map(unit(x));
+                layers[at] = f - @as(u32, @intCast(@max(weights[0], @max(weights[1], weights[2]))));
                 at += 1;
             }
         }
     }
     if (at != nodes.len) return error.BaseMeshCount;
-    return nodes;
+    return .{ .nodes = nodes, .layers = layers };
 }
 
 /// D6-invariant equal-area rings: both poles, 2 f − 2 rings and the equator, each ring at the
 /// middle height of a band of area 4π / |V| per node; alternate rings staggered half a step.
-fn ringBase(gpa: std.mem.Allocator, f: u32) ![]V {
+fn ringBase(gpa: std.mem.Allocator, f: u32) !Base {
     const total = nodeCount(.D6, f);
     const nodes = try gpa.alloc(V, total);
     errdefer gpa.free(nodes);
+    const layers = try gpa.alloc(u32, total);
+    errdefer gpa.free(layers);
     nodes[0] = .{ 0, 0, 1 };
     nodes[1] = .{ 0, 0, -1 };
+    layers[0] = 0;
+    layers[1] = 0;
     var at: usize = 2;
     const size: f64 = @floatFromInt(total);
     var top = 1 - 2 / size;
@@ -423,6 +477,7 @@ fn ringBase(gpa: std.mem.Allocator, f: u32) ![]V {
             for (0..m) |i| {
                 const phi = 2 * pi * (@as(f64, @floatFromInt(i)) + 0.5 * @as(f64, @floatFromInt(j % 2))) / @as(f64, @floatFromInt(m));
                 nodes[at] = .{ radius * @cos(phi), radius * @sin(phi), height };
+                layers[at] = @intCast(j);
                 at += 1;
             }
         }
@@ -432,10 +487,11 @@ fn ringBase(gpa: std.mem.Allocator, f: u32) ![]V {
     for (0..equator) |i| {
         const phi = 2 * pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(equator));
         nodes[at] = .{ @cos(phi), @sin(phi), 0 };
+        layers[at] = f;
         at += 1;
     }
     std.debug.assert(at == total);
-    return nodes;
+    return .{ .nodes = nodes, .layers = layers };
 }
 
 fn cell(v: V, offset: [3]i32) [3]i32 {
@@ -485,8 +541,9 @@ fn better(a: V, b: V) bool {
 pub fn directions(gpa: std.mem.Allocator, group: Group, f: u32) ![]V {
     if (f < 1 or f > max_frequency) return error.InvalidGridResolution;
     const root = rootOf(group);
-    const nodes = if (root == .D6) try ringBase(gpa, f) else try polyhedralBase(gpa, root, f);
-    defer gpa.free(nodes);
+    const mesh = if (root == .D6) try ringBase(gpa, f) else try polyhedralBase(gpa, root, f);
+    defer mesh.deinit(gpa);
+    const nodes = mesh.nodes;
     const root_elements = Elements.init(root);
     const parent = root_elements.q[0..root_elements.n];
     var mats: [60]M = undefined;
@@ -555,6 +612,108 @@ pub fn directions(gpa: std.mem.Allocator, group: Group, f: u32) ![]V {
         }
     }
     return out.toOwnedSlice(gpa);
+}
+
+/// A rotation taking each unit vector v to z; a fixed half turn about x at −z.
+fn section(v: V) Q {
+    const q: Q = .{ 1 + v[2], v[1], -v[0], 0 };
+    if (@sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]) < 1e-12) return .{ 0, 1, 0, 0 };
+    return normalize4(q);
+}
+
+/// The frequency-f grid of `group` in its standard frame, as quaternions that map sample to
+/// crystal (zxtalori's points p, which act on the right, conjugated: q = p⁻¹), each orientation
+/// of SO(3)/H once; with each point the base step (radians) and fibre step its cell spans
+/// (caller frees).
+pub fn points(gpa: std.mem.Allocator, group: Group, f: u32) ![]Q {
+    if (f < 1 or f > max_frequency) return error.InvalidGridResolution;
+    const total = count(group, f);
+    const root = rootOf(group);
+    const mesh = if (root == .D6) try ringBase(gpa, f) else try polyhedralBase(gpa, root, f);
+    defer mesh.deinit(gpa);
+    const nodes = mesh.nodes;
+    const root_elements = Elements.init(root);
+    const parent = root_elements.q[0..root_elements.n];
+    var mats: [60]M = undefined;
+    for (parent, 0..) |q, i| mats[i] = matrix(q);
+    const group_elements = Elements.init(group);
+    const elements = group_elements.q[0..group_elements.n];
+    const r = embedding(group);
+    const r_inverse: Q = .{ r[0], -r[1], -r[2], -r[3] };
+    var cosets: [60]Q = undefined;
+    var n_cosets: usize = 0;
+    var covered = [_]bool{false} ** 60;
+    for (parent, 0..) |g, i| {
+        if (covered[i]) continue;
+        cosets[n_cosets] = g;
+        n_cosets += 1;
+        for (elements) |h| {
+            const member = mul(g, mul(mul(r, h), r_inverse));
+            for (parent, 0..) |p, k| {
+                if (@abs(dot4(p, member)) > 1 - 1e-9) covered[k] = true;
+            }
+        }
+    }
+    if (n_cosets * elements.len != parent.len) return error.GroupNotInRoot;
+    var index = std.AutoHashMap([3]i32, u32).init(gpa);
+    defer index.deinit();
+    for (nodes, 0..) |v, i| try index.put(cell(v, .{ 0, 0, 0 }), @intCast(i));
+    const seen = try gpa.alloc(bool, nodes.len);
+    defer gpa.free(seen);
+    @memset(seen, false);
+    const n = fibreCount(root, f);
+    const sector = Sector.init(root);
+    // the fibre rotations R_z(t) of both phases: odd layers are half a spin step on
+    const spins = try gpa.alloc(Q, 2 * @as(usize, n));
+    defer gpa.free(spins);
+    for (0..2) |phase| for (0..n) |j| {
+        const t = (2 * pi * @as(f64, @floatFromInt(j)) + pi * @as(f64, @floatFromInt(phase))) / @as(f64, @floatFromInt(n));
+        spins[phase * n + j] = .{ @cos(0.5 * t), 0, 0, @sin(0.5 * t) };
+    };
+    var tails: [60]Q = undefined;
+    for (cosets[0..n_cosets], 0..) |c, k| tails[k] = mul(c, r);
+    if (total > max_count) return error.GridTooLarge;
+    const out = try gpa.alloc(Q, @intCast(total));
+    errdefer gpa.free(out);
+    var at: usize = 0;
+    for (nodes, 0..) |v, i| {
+        if (seen[i]) continue;
+        // mark the orbit; the stabilizer order is the number of images landing on v
+        var stabilizer: u32 = 0;
+        var representative: ?V = null;
+        for (mats[0..parent.len]) |m| {
+            const image = applyT(m, v);
+            const j = index.get(cell(image, .{ 0, 0, 0 })) orelse search: {
+                for (0..27) |o| {
+                    const offset = [3]i32{ @as(i32, @intCast(o % 3)) - 1, @as(i32, @intCast(o / 3 % 3)) - 1, @as(i32, @intCast(o / 9)) - 1 };
+                    if (index.get(cell(image, offset))) |found| break :search found;
+                }
+                return error.BaseMeshNotInvariant;
+            };
+            seen[j] = true;
+            if (j == i) stabilizer += 1;
+            if (sector.contains(image) and (representative == null or better(image, representative.?))) representative = image;
+        }
+        if (n % stabilizer != 0) return error.FibreNotDivisible;
+        const s = section(representative orelse return error.OrbitOutsideSector);
+        var heads: [60]Q = undefined;
+        for (tails[0..n_cosets], 0..) |t, k| heads[k] = mul(s, t);
+        const row = spins[(mesh.layers[i] % 2) * n ..][0 .. n / stabilizer];
+        if (at + row.len * n_cosets > total) return error.ProductCount;
+        for (row) |spin| for (heads[0..n_cosets]) |h| {
+            const p = mul(spin, h);
+            out[at] = .{ p[0], -p[1], -p[2], -p[3] };
+            at += 1;
+        };
+    }
+    if (at != total) return error.ProductCount;
+    return out;
+}
+
+/// The left factor of points with a phase's frame: the phase's orientation is a q (the grid's
+/// in the standard frame); a direction is a d.
+pub fn intoFrame(a: Q, q: Q) Q {
+    return mul(a, q);
 }
 
 // ── a phase's rotations as one of the standard groups ──
@@ -738,5 +897,22 @@ test "hopf directions cover the sphere: every direction is near an image of one"
             worst = @max(worst, std.math.acos(@min(best, 1)));
         }
         try std.testing.expect(worst < 0.8 * spacing(g, f));
+    }
+}
+
+test "hopf points: n |V| / |H| orientations, none equivalent to another" {
+    const gpa = std.testing.allocator;
+    for ([_]Group{ .C1, .C2, .D2, .D4, .D6, .T, .O }) |g| {
+        const f: u32 = 3;
+        const q = try points(gpa, g, f);
+        defer gpa.free(q);
+        try std.testing.expectEqual(count(g, f), q.len);
+        const e = Elements.init(g);
+        for (q, 0..) |a, i| {
+            try std.testing.expectApproxEqAbs(@as(f64, 1), @sqrt(dot4(a, a)), 1e-12);
+            for (q[i + 1 ..]) |b| for (e.q[0..e.n]) |h| {
+                try std.testing.expect(@abs(dot4(mul(h, a), b)) < 1 - 1e-9);
+            };
+        }
     }
 }

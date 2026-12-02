@@ -321,7 +321,8 @@ pub const Detector = struct {
     /// Record: simulate dictionary entries [dict0, dict0 + n) of `dict_q` at detector position
     /// `t` into `sims`, zero-mean and unit-norm under the mask: each anti-aliased, the mean of
     /// 27 simulations over its grid step, when `jac` (per entry, the orientation's change over a
-    /// third of a step along each cubochoric axis) is given, else at its orientation alone.
+    /// third of a step along each of the grid's three axes) is given, else at its orientation
+    /// alone.
     pub fn dictSims(self: *Detector, m: MasterGpu, fr: Frame, t: [3]f32, dict_q: Buf, jac: ?Buf, n: u32, dict0: u32) void {
         const hw: u64 = @as(u64, fr.pat_h) * fr.pat_w;
         self.g.ensure(&self.sims, n * hw * 4);

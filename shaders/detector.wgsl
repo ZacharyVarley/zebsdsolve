@@ -97,8 +97,8 @@ struct DetP {
 @group(0) @binding(19) var<storage, read> dict_q: array<vec4<f32>>;
 @group(0) @binding(20) var<storage, read> dict_hit: array<u32>;
 @group(0) @binding(21) var<storage, read> mgrad: array<vec4<f32>>;
-// per dictionary entry: its orientation's change over a third of a grid step along each
-// cubochoric axis, the cubochoric map's Jacobian times that third (project_antialias)
+// per dictionary entry: its orientation's change over a third of a grid step along each of the
+// grid's three axes, two across its direction and one along its fibre (project_antialias)
 @group(0) @binding(22) var<storage, read> dict_jac: array<vec4<f32>>;
 
 fn in_mask(row: f32, col: f32) -> bool {
@@ -322,9 +322,9 @@ fn project_dict(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
 }
 
 // A dictionary entry anti-aliased in orientation: the mean of the simulations at 27
-// orientations, the entry's own and those a third of a grid step from it along each cubochoric
-// axis and their combinations (q + Σ s_a J_a with s_a ∈ {−1, 0, 1}, J_a the step's third along
-// axis a), a box filter over the step before the grid samples. A pattern's true orientation
+// orientations, the entry's own and those a third of a grid step from it along each of the
+// grid's axes and their combinations (q + Σ s_a J_a with s_a ∈ {−1, 0, 1}, J_a the step's third
+// along axis a), a box filter over the step before the grid samples. A pattern's true orientation
 // lies anywhere within the step; the mean is the template that correlates best with it on the
 // whole.
 @compute @workgroup_size(256)
