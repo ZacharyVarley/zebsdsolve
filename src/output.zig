@@ -141,8 +141,8 @@ fn tslSymmetry(laue: sym.Laue) u32 {
 /// Bunge angles of the stored quaternions (each in its phase's fundamental zone), written in
 /// the engine's convention (`Engine.convention`, convention.zig): its own frame (kikuchipy's: x
 /// on the surface toward the detector, z out of it, each master's crystal axes) unless one was
-/// identified from the maker's own orientations or set; the header names it. Cells not indexed
-/// carry the formats' own markers.
+/// identified from the maker's own orientations or set; the header names it. Cells without a
+/// result from the latest run carry the formats' own unindexed markers on the full scan grid.
 pub fn exportText(e: *Engine, kind: u32) ![]u8 {
     for (e.phases.items) |p| if (p.master.lattice == null) return error.MissingPhaseLattice;
     const i = try e.info();
@@ -174,7 +174,7 @@ pub fn exportText(e: *Engine, kind: u32) ![]u8 {
                 const at = r * i.cols + c;
                 const x = @as(f64, @floatFromInt(c)) * g.step_x_um;
                 const y = @as(f64, @floatFromInt(r)) * g.step_y_um;
-                const ph = e.res.phase[at];
+                const ph = e.res.exportPhase(at);
                 if (ph < 0) {
                     try w.print("  12.56637   12.56637   12.56637 {d:12.5} {d:12.5}      0.0  -1.000  0      0  0.000\n", .{ x, y });
                     continue;
@@ -199,7 +199,7 @@ pub fn exportText(e: *Engine, kind: u32) ![]u8 {
                 const at = r * i.cols + c;
                 const x = @as(f64, @floatFromInt(c)) * g.step_x_um;
                 const y = @as(f64, @floatFromInt(r)) * g.step_y_um;
-                const ph = e.res.phase[at];
+                const ph = e.res.exportPhase(at);
                 if (ph < 0) {
                     try w.print("0\t{d:.4}\t{d:.4}\t0\t3\t0.0000\t0.0000\t0.0000\t0.0000\t0\t0\n", .{ x, y });
                     continue;

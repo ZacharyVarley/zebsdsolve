@@ -444,8 +444,41 @@ const Source = union(enum) {
     memory: Memory,
 };
 
+const IndexRegion = struct {
+    cols: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+
+    fn init(info: scan_mod.Info, settings: *const Settings) IndexRegion {
+        if (settings.roi_w == 0 or settings.roi_h == 0) {
+            return .{ .cols = info.cols, .x = 0, .y = 0, .w = info.cols, .h = info.rows };
+        }
+        const x = @min(settings.roi_x, info.cols - 1);
+        const y = @min(settings.roi_y, info.rows - 1);
+        return .{ .cols = info.cols, .x = x, .y = y, .w = @min(settings.roi_w, info.cols - x), .h = @min(settings.roi_h, info.rows - y) };
+    }
+
+    fn cells(self: IndexRegion, gpa: Allocator) ![]u64 {
+        const list = try gpa.alloc(u64, @as(usize, self.w) * self.h);
+        for (0..self.h) |r| for (0..self.w) |c| {
+            list[r * self.w + c] = @as(u64, self.y + r) * self.cols + self.x + c;
+        };
+        return list;
+    }
+
+    fn contains(self: IndexRegion, cell: usize) bool {
+        const col = cell % self.cols;
+        const row = cell / self.cols;
+        return col >= self.x and col < self.x + self.w and row >= self.y and row < self.y + self.h;
+    }
+};
+
 /// Per map cell (row-major): the chosen phase's orientation and scores; phase −1: not indexed.
 pub const Results = struct {
+    /// The latest run's starting region. Sweeps keep their own shrinking list of cells.
+    index_region: ?IndexRegion = null,
     quat: []f32 = &.{},
     ncc: []f32 = &.{},
     nmi: []f32 = &.{},
@@ -456,6 +489,11 @@ pub const Results = struct {
     sweep: []i32 = &.{},
     /// whether the stored match's refinement had settled
     settled: []bool = &.{},
+
+    pub fn exportPhase(self: *const Results, cell: usize) i32 {
+        const region = self.index_region orelse return -1;
+        return if (region.contains(cell)) self.phase[cell] else -1;
+    }
 
     fn resize(self: *Results, gpa: Allocator, n: usize) !void {
         self.free(gpa);
@@ -2310,32 +2348,19 @@ pub const Engine = struct {
 
     /// The cells of the region of interest (the whole map when it is empty), row-major.
     pub fn regionCells(self: *Engine) ![]u64 {
-        const i = try self.info();
-        const s = &self.set;
-        var x0: u32 = 0;
-        var y0: u32 = 0;
-        var w: u32 = i.cols;
-        var h: u32 = i.rows;
-        if (s.roi_w != 0 and s.roi_h != 0) {
-            x0 = @min(s.roi_x, i.cols - 1);
-            y0 = @min(s.roi_y, i.rows - 1);
-            w = @min(s.roi_w, i.cols - x0);
-            h = @min(s.roi_h, i.rows - y0);
-        }
-        const cells = try self.gpa.alloc(u64, @as(usize, w) * h);
-        for (0..h) |r| for (0..w) |c| {
-            cells[r * w + c] = @as(u64, y0 + r) * i.cols + x0 + c;
-        };
-        return cells;
+        return IndexRegion.init(try self.info(), &self.set).cells(self.gpa);
     }
 
     pub fn indexBegin(self: *Engine) !void {
         if (self.phases.items.len == 0) return error.NoPhases;
-        const cells = try self.regionCells();
+        const region = IndexRegion.init(try self.info(), &self.set);
+        const cells = try region.cells(self.gpa);
+        errdefer self.gpa.free(cells);
+        if (self.set.nlpar) try self.orderInBlocks(cells);
         self.gpa.free(self.index_cells);
         self.index_cells = cells;
+        self.res.index_region = region;
         self.nl_report = if (self.set.nlpar) .wanted else .off;
-        if (self.set.nlpar) try self.orderInBlocks(cells);
         self.index_done = 0;
         self.index_region = cells.len;
         self.index_sweep = 0;

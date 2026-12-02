@@ -273,7 +273,10 @@ pub fn write(e: *Engine) ![]u8 {
     if (!try followsRaster(h, gpa, s.h5_data.?, info)) return error.CellsOffTheRaster;
     var stored = (try s.storedOrientations(gpa)) orelse return error.NoStoredOrientations;
     defer stored.deinit(gpa);
-    const matched = try convention.matchLabels(gpa, e.res.phase, stored.phase, e.phases.items.len);
+    const latest_phase = try gpa.alloc(i32, n);
+    defer gpa.free(latest_phase);
+    for (latest_phase, 0..) |*ph, i| ph.* = e.res.exportPhase(i);
+    const matched = try convention.matchLabels(gpa, latest_phase, stored.phase, e.phases.items.len);
 
     var out = try W.File.init(gpa);
     defer out.deinit();
@@ -331,8 +334,7 @@ pub fn write(e: *Engine) ![]u8 {
     const err = try gpa.alloc(u8, n);
     defer gpa.free(err);
     var indexed: usize = 0;
-    for (0..n) |i| {
-        const ph = e.res.phase[i];
+    for (latest_phase, 0..) |ph, i| {
         if (ph < 0 or ph >= e.phases.items.len or ph >= convention.max_phases) {
             @memset(euler[3 * i ..][0..3], 0);
             phase[i] = 0;
@@ -410,10 +412,17 @@ pub fn write(e: *Engine) ![]u8 {
     var lw = std.Io.Writer.fixed(&line);
     try frame.describe(&lw);
     _ = try out.text(z, "Convention", lw.buffered());
-    _ = try out.dataset(z, "NCC", .{ .dtype = W.Type.f32_, .dims = &cells, .bytes = std.mem.sliceAsBytes(e.res.ncc) });
-    _ = try out.dataset(z, "NMI", .{ .dtype = W.Type.f32_, .dims = &cells, .bytes = std.mem.sliceAsBytes(e.res.nmi) });
-    _ = try out.dataset(z, "Z", .{ .dtype = W.Type.f32_, .dims = &cells, .bytes = std.mem.sliceAsBytes(e.res.z) });
-    _ = try out.dataset(z, "Sweep", .{ .dtype = W.Type.i32_, .dims = &cells, .bytes = std.mem.sliceAsBytes(e.res.sweep) });
+    inline for (.{ "NCC", "NMI", "Z", "Sweep" }, .{ "ncc", "nmi", "z", "sweep" }) |name, field| {
+        const scores = @field(e.res, field);
+        const T = @TypeOf(scores[0]);
+        const is_sweep = T == i32;
+        const values = try gpa.alloc(T, n);
+        defer gpa.free(values);
+        for (values, scores, err) |*value, score, indexed_cell| {
+            value.* = if (indexed_cell != 0) score else if (is_sweep) -1 else 0;
+        }
+        _ = try out.dataset(z, name, .{ .dtype = if (is_sweep) W.Type.i32_ else W.Type.f32_, .dims = &cells, .bytes = std.mem.sliceAsBytes(values) });
+    }
     const pc = [_]f64{ e.geo.pc[0], e.geo.pc[1], e.geo.pc[2] };
     const three = [_]u64{3};
     _ = try out.dataset(z, "Pattern Centre", .{ .dtype = W.Type.f64_, .dims = &three, .bytes = std.mem.sliceAsBytes(&pc) });

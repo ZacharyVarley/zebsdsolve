@@ -883,7 +883,8 @@ class Solver:
         more than 64 values a map cell), its indexing replaced by these results, their
         orientations in the convention found from its own (`identify_frame`, done here when no
         convention is set), each cell's pattern centre in Oxford's convention, and this engine's
-        scores under /zebsdsolve."""
+        scores under /zebsdsolve. All three formats write the full scan grid with results from
+        the latest indexing run. Cells outside that run's region are marked unindexed."""
         ext = str(path).rsplit(".", 1)[-1].lower()
         if ext == "h5oina":
             target = os.path.abspath(str(path))
