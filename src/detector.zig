@@ -102,12 +102,12 @@ pub const MasterGpu = struct {
 };
 
 pub const RefineOptions = struct {
-    iters: u32 = 8,
+    iters: u32 = 6,
     /// largest rotation of one iteration, radians
     max_step: f32 = 0.035,
-    /// the scale of the Gauss–Newton curvature a refinement starts with, and its bounds (the
-    /// steps adapt it; see refine_step)
-    scale0: f32 = 1,
+    /// the scale of the Gauss–Newton curvature a refinement starts with, times its starting
+    /// orientation's NCC, and its bounds (the steps adapt it; see refine_step)
+    scale0: f32 = 0.5,
     scale_min: f32 = 0.02,
     scale_max: f32 = 1e4,
     nmi_bins: u32 = 16,

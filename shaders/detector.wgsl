@@ -706,6 +706,9 @@ fn refine_item(b: u32, t: RotSums) {
         if (state[st + 22u] > 0.5 && promised > 1e-6) {
             let rho = (ncc - state[st + 8u]) / promised;
             mu = clamp(mu * (2.0 - rho), mu / 3.0, mu * 3.0);
+        } else if (state[st + 22u] < 0.5) {
+            // the starting point: its curvature is about its NCC times J'J's
+            mu = mu * max(ncc, 0.05);
         }
         // accept: the current point becomes the best
         state[st + 4u] = cur.x;
@@ -721,8 +724,11 @@ fn refine_item(b: u32, t: RotSums) {
         state[st + 19u] = state[st + 21u];
         state[st + 22u] = state[st + 22u] + 1.0;
     } else {
-        // reject: step again from the best point, more cautiously
+        // reject: step again from the best point, more cautiously. A step that failed bounds,
+        // as the one that arrived does, how far the best is from where it stands (near it the
+        // gains are below what the NCC resolves, and steps fail by chance)
         mu = mu * 3.0;
+        state[st + 19u] = min(state[st + 19u], state[st + 21u]);
     }
     mu = clamp(mu, dp.num.z, dp.num.w);
     state[st + 9u] = mu;

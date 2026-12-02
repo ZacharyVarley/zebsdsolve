@@ -384,7 +384,7 @@ pub const Settings = struct {
 
     // ── orientation refinement on the detector ──
     refine: bool = true,
-    refine_iters: u32 = 8,
+    refine_iters: u32 = 6,
     /// Largest rotation one iteration may take, degrees.
     refine_step: f64 = 2,
 
@@ -487,9 +487,10 @@ pub const Settings = struct {
     /// is the NMI on that scale.
     accept_nmi: f64 = 0,
     accept_z: f64 = 15,
-    /// … and when its refinement had settled: when the last step that improved it rotated the
-    /// crystal by no more than this, degrees. A match whose iterations ran out on the way is
-    /// left for the next sweep, which starts it closer.
+    /// … and when its refinement had settled: when the last step that improved it, or a
+    /// shorter one tried after it that did not, rotated the crystal by no more than this,
+    /// degrees. A match whose iterations ran out on the way is left for the next sweep, which
+    /// starts it closer.
     accept_step_deg: f64 = 0.2,
 
     /// Apply a JSON object of overrides. Unknown keys are an error (so typos are caught).

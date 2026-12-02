@@ -615,8 +615,9 @@ try {
   await evaluate(`${setField("method", "spherical")} ${setField("sweeps", 2)} return 1;`);
   const sw = await again();
   // (on a scan this small a pass is a third of a second, most of it the round trips of its 17
-  // batches, which two sweeps make too: the sweeps' gain shows on large scans)
-  check("two sweeps index it as one pass does", sw.median < 0.6 && sw.within3 > 0.965 && sw.bySweep[0] > 3300 && sw.bySweep[1] > 0 && sw.secs < 1.5 * idx.secs,
+  // batches, which two sweeps make too: the sweeps' gain shows on large scans; six iterations
+  // from bandwidth 32's starts, a median 2.4° off, leave about a fifth for the second sweep)
+  check("two sweeps index it as one pass does", sw.median < 0.6 && sw.within3 > 0.965 && sw.bySweep[0] > 2900 && sw.bySweep[1] > 0 && sw.secs < 1.5 * idx.secs,
     `median ${sw.median.toFixed(3)}°, within 3°: ${(100 * sw.within3).toFixed(1)} %, accepted at bandwidth 32: ${sw.bySweep[0]}, at 64: ${sw.bySweep[1]}, never: ${sw.bySweep[-1] || 0}; ${sw.secs.toFixed(2)} s (one pass: ${idx.secs.toFixed(2)} s)`);
   // Tune speed: trials timed in the page; the settings it lands on show in the controls
   const tune = await evaluate(`
