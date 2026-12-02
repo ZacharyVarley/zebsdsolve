@@ -1,4 +1,4 @@
-//! The direction search (shaders/directions.wgsl; its templates by dir_templates in
+//! The hybrid search (shaders/hybrid.wgsl; its templates by hybrid_templates in
 //! detector.wgsl): the schedule.
 //!
 //! Rotating the crystal about the ray from the source to the pattern centre, the detector's
@@ -10,9 +10,9 @@
 //! of the phase's rotations. A template's rays depend only on the detector's orientation, so each
 //! pattern is sampled about its own pattern centre, from its own detector position.
 //!
-//! Per batch: each pattern on the polar grid (dir_polar), each ring's angular spectrum
-//! (dir_rfft), then per slice of the templates a complex GEMM per angular frequency (dir_gemm)
-//! and the inverse FFTs with the NCC's division and the maximum (dir_peak); dir_fold writes each
+//! Per batch: each pattern on the polar grid and each ring's angular spectrum (hy_spec), then
+//! per slice of the templates a complex GEMM per angular frequency (hy_gemm)
+//! and the inverse FFTs with the NCC's division and the maximum (hy_peak); hy_fold writes each
 //! pattern's best as an orientation in the spherical correlation's peak layout, which refinement
 //! is seeded from.
 const std = @import("std");
@@ -52,6 +52,12 @@ const P = extern struct {
 };
 
 pub const max_slices = 64;
+
+/// Templates a workgroup of the peaks takes: 16 at 256 in-plane angles (hy_peak256), else
+/// 2 · 1024 / MO (hy_peak).
+fn groupOf(mo: u32) u32 {
+    return if (mo == 256) 16 else 2048 / mo;
+}
 /// memory one intermediate (the batch's polar patterns, spectra, products) may take
 const budget: u64 = 128 << 20;
 
@@ -68,7 +74,10 @@ pub const Key = struct {
     w: u32,
     mask: [3]f32,
     t: [3]f32,
+    reach: [4][3]f32,
     c: [9]f32,
+    /// a hash of the noise's weights the norms were taken under (0: none)
+    weights: u64,
 };
 
 /// A phase's templates: their spectra (per slice, [k][ring][template]), their norms under the
@@ -76,7 +85,7 @@ pub const Key = struct {
 pub const Dict = struct {
     slices: [max_slices]Buf = [_]Buf{.{}} ** max_slices,
     n_slices: u32 = 0,
-    /// templates a slice (a multiple of 64 and of dir_peak's group)
+    /// templates a slice (a multiple of 64 and of hy_peak's group)
     per: u32 = 0,
     den: Buf = .{},
     q0: Buf = .{},
@@ -99,9 +108,9 @@ pub const Dict = struct {
         self.* = .{};
     }
 
-    /// Template groups of dir_peak (2 · 1024 / MO templates each), in all slices.
+    /// Template groups of the peak kernel (groupOf), in all slices.
     fn groups(self: *const Dict) u32 {
-        const tpl = 2048 / self.mo;
+        const tpl = groupOf(self.mo);
         var total: u32 = 0;
         for (0..self.n_slices) |s| total += (self.sliceCount(@intCast(s)) + tpl - 1) / tpl;
         return total;
@@ -112,35 +121,34 @@ pub const Dict = struct {
     }
 };
 
-pub const Directions = struct {
+pub const Hybrid = struct {
     g: *Gpu,
     jw: Buf = .{},
-    polar: Buf = .{},
     pspec: Buf = .{},
     prod: Buf = .{},
     part: Buf = .{},
     quats: Buf = .{},
 
-    pub fn init(g: *Gpu) Directions {
+    pub fn init(g: *Gpu) Hybrid {
         return .{ .g = g };
     }
 
-    pub fn deinit(self: *Directions) void {
-        inline for (.{ "jw", "polar", "pspec", "prod", "part", "quats" }) |f| self.g.release(&@field(self, f));
+    pub fn deinit(self: *Hybrid) void {
+        inline for (.{ "jw", "pspec", "prod", "part", "quats" }) |f| self.g.release(&@field(self, f));
     }
 
-    fn run(self: *Directions, comptime entry: []const u8, p0: P, x: u32, y: u32, z: u32, binds: []const Bind) void {
+    fn run(self: *Hybrid, comptime entry: []const u8, p0: P, x: u32, y: u32, z: u32, binds: []const Bind) void {
         var p = p0;
         if (p.grid_x == 1) p.grid_x = x;
         var all: [8]Bind = undefined;
         all[0] = self.g.uniform(0, std.mem.asBytes(&p));
         @memcpy(all[1..][0..binds.len], binds);
-        const pipe = self.g.pipeline("directions/" ++ entry, shaders.directions, entry) catch gpu_mod.NO_PIPE;
+        const pipe = self.g.pipeline("hybrid/" ++ entry, shaders.hybrid, entry) catch gpu_mod.NO_PIPE;
         self.g.dispatch(pipe, x, y, z, all[0 .. binds.len + 1]);
     }
 
     /// A 1-D dispatch over `groups` workgroups.
-    fn run1(self: *Directions, comptime entry: []const u8, p0: P, groups: u32, binds: []const Bind) void {
+    fn run1(self: *Hybrid, comptime entry: []const u8, p0: P, groups: u32, binds: []const Bind) void {
         const f = Gpu.flat(groups);
         var p = p0;
         p.grid_x = f[0];
@@ -168,10 +176,14 @@ pub const Directions = struct {
 
     /// Build a phase's templates for the directions `dirs` (crystal frame, `step` radians apart)
     /// under the frame and the reference detector position `t` (pixels): the polar grid one
-    /// pixel a ring at the reference distance, out to the mask's far edge; `mo` in-plane angles
-    /// scored, angular frequencies 0 … kmax kept; each template the mean of 3 × 3 orientations a
-    /// third of a step apart across its direction when `antialias`.
-    pub fn build(self: *Directions, det: *detector.Detector, m: detector.MasterGpu, fr: spherical.Frame, t: [3]f32, dirs: []const rot.Vec3, step: f64, antialias: bool, mo: u32, kmax: u32, d: *Dict) !void {
+    /// pixel a ring at the reference distance, out past the mask's far edge for every detector
+    /// position in `reach` (the map's corners: the patterns are taken as prep left them,
+    /// zero-mean under the mask, which the grid must hold whole to keep them so); the norms
+    /// under each pixel's weight `wt` (h × w, the noise's, which prep has put into the patterns;
+    /// null: none) as well as the reference mask; `mo` in-plane
+    /// angles scored, angular frequencies 0 … kmax kept; each template the mean of 3 × 3
+    /// orientations a third of a step apart across its direction when `antialias`.
+    pub fn build(self: *Hybrid, det: *detector.Detector, m: detector.MasterGpu, fr: spherical.Frame, t: [3]f32, reach: []const [3]f32, wt: ?[]const f32, dirs: []const rot.Vec3, step: f64, antialias: bool, mo: u32, kmax: u32, d: *Dict) !void {
         const g = self.g;
         const gpa = g.gpa;
         d.release(g);
@@ -188,24 +200,37 @@ pub const Directions = struct {
         if (!(dist > 0)) return error.DetectorBehindSource;
         const h: f64 = @floatFromInt(fr.pat_h);
         const w: f64 = @floatFromInt(fr.pat_w);
+        // the mask's far edge from each position's pattern centre, in rings (a ring is a pixel
+        // at the reference distance, (distance / reference) pixels at another)
         var far: f64 = 0;
-        if (fr.mask[2] > 0) {
-            far = std.math.hypot(pc_r - fr.mask[0], pc_c - fr.mask[1]) + @sqrt(@as(f64, fr.mask[2]));
-        } else {
-            for ([_]f64{ 0, h - 1 }) |rr| for ([_]f64{ 0, w - 1 }) |cc| {
-                far = @max(far, std.math.hypot(pc_r - rr, pc_c - cc));
-            };
+        for (reach) |tc| {
+            const tq: rot.Vec3 = .{ tc[0], tc[1], tc[2] };
+            const r_: f64 = -rot.dot(tq, c0);
+            const c_: f64 = -rot.dot(tq, c1);
+            const scale = dist / rot.dot(tq, a);
+            if (!(scale > 0)) return error.DetectorBehindSource;
+            var f: f64 = 0;
+            if (fr.mask[2] > 0) {
+                f = std.math.hypot(r_ - fr.mask[0], c_ - fr.mask[1]) + @sqrt(@as(f64, fr.mask[2]));
+            } else {
+                for ([_]f64{ 0, h - 1 }) |rr| for ([_]f64{ 0, w - 1 }) |cc| {
+                    f = @max(f, std.math.hypot(r_ - rr, c_ - cc));
+                };
+            }
+            far = @max(far, f * scale);
         }
         const R: u32 = @intFromFloat(@ceil(far) + 1);
+        // M samples a ring: the outer ring holds angular frequencies to about πR (a pixel a
+        // ring), which fold onto M − πR and up; the K frequencies kept stay clear of them
+        const K: u32 = @min(kmax + 1, mo / 2);
         var M: u32 = 128;
-        while (M < 1024 and (@as(f64, @floatFromInt(M)) < 2 * std.math.pi * @as(f64, @floatFromInt(R)) / 1.25 or M < mo)) M *= 2;
+        while (M < 1024 and (@as(f64, @floatFromInt(M)) < std.math.pi * @as(f64, @floatFromInt(R)) + @as(f64, @floatFromInt(K)) or M < mo)) M *= 2;
         if (mo > M) return error.BadSetting;
-        const K: u32 = @min(kmax + 1, @min(M / 2, mo / 2));
         d.* = .{ .n = @intCast(dirs.len), .r = R, .m = M, .k = K, .mo = mo, .rho0 = @floatCast(1 / dist), .a = .{ @floatCast(a[0]), @floatCast(a[1]), @floatCast(a[2]) }, .e1 = .{ @floatCast(e1[0]), @floatCast(e1[1]), @floatCast(e1[2]) }, .e2 = .{ @floatCast(e2[0]), @floatCast(e2[1]), @floatCast(e2[2]) } };
         const N = d.n;
         if (N == 0) return error.NoDirections;
 
-        // the reference mask on the grid, by area
+        // the reference mask on the grid, by area, times the weights (nearest pixel)
         const jw = try gpa.alloc(f32, @as(usize, R) * M);
         defer gpa.free(jw);
         var sw: f64 = 0;
@@ -217,7 +242,10 @@ pub const Directions = struct {
             const dr = row - fr.mask[0];
             const dc = col - fr.mask[1];
             const inside = row >= 0 and col >= 0 and row <= h - 1 and col <= w - 1 and (fr.mask[2] <= 0 or dr * dr + dc * dc <= fr.mask[2]);
-            const v: f64 = if (inside) @as(f64, @floatFromInt(j)) + 0.5 else 0;
+            var v: f64 = if (inside) @as(f64, @floatFromInt(j)) + 0.5 else 0;
+            if (inside) if (wt) |ws| {
+                v *= ws[@as(usize, @intFromFloat(@round(row))) * fr.pat_w + @as(usize, @intFromFloat(@round(col)))];
+            };
             jw[j * M + s] = @floatCast(v);
             sw += v;
         };
@@ -263,7 +291,7 @@ pub const Directions = struct {
         // slices of templates whose spectra one binding holds and whose products with 256
         // patterns fit the budget
         const binding = @min(g.lim.max_storage_binding, g.lim.max_buffer);
-        const tpl: u64 = 2048 / mo;
+        const tpl: u64 = groupOf(mo);
         const align_to: u64 = 64 * tpl / std.math.gcd(64, tpl);
         var per: u64 = @min(binding / (@as(u64, K) * R * 8), budget / (@as(u64, K) * 256 * 8));
         per = @max(align_to, per / align_to * align_to);
@@ -287,14 +315,14 @@ pub const Directions = struct {
             while (t0 < cnt) : (t0 += chunk) {
                 const nt = @min(chunk, cnt - t0);
                 if (s + t0 > 0) g.submit();
-                det.dirTemplates(m, fr, d.a, d.e1, d.e2, d.rho0, self.quats, nsub, first + t0, nt, R, M);
+                det.hybridTemplates(m, fr, d.a, d.e1, d.e2, d.rho0, self.quats, nsub, first + t0, nt, R, M);
                 var p = b0;
                 p.n = nt;
                 p.nt = cnt;
                 p.t0 = t0;
-                self.run1("dir_rfft", p, nt * R, &.{ det.sims.at(4), d.slices[s].at(5) });
+                self.run1("hy_rfft", p, nt * R, &.{ det.sims.at(4), d.slices[s].at(5) });
                 p.t0 = first + t0;
-                self.run1("dir_den", p, (nt * mo + 63) / 64, &.{ det.sims.at(4), self.jw.at(8), d.den.at(3) });
+                self.run1("hy_den", p, (nt * mo + 63) / 64, &.{ det.sims.at(4), self.jw.at(8), d.den.at(3) });
             }
         }
     }
@@ -302,7 +330,7 @@ pub const Directions = struct {
     /// Record: the best (direction, in-plane angle) of each of the n patterns in `pats` (items
     /// in `items`: detector position, pattern index), as an orientation and score in `peaks`
     /// (8 floats a pattern: the orientation, the NCC, the template, the angle).
-    pub fn search(self: *Directions, d: *const Dict, fr: spherical.Frame, items: Buf, pats: Buf, n: u32, peaks: Buf) void {
+    pub fn search(self: *Hybrid, d: *const Dict, fr: spherical.Frame, items: Buf, pats: Buf, n: u32, peaks: Buf) void {
         const g = self.g;
         const R = d.r;
         const M = d.m;
@@ -310,26 +338,23 @@ pub const Directions = struct {
         const groups = d.groups();
         const b0 = base(d, fr);
         // patterns a chunk: the polar values, spectra and products within the budget
-        var chunk: u64 = budget / (@as(u64, R) * M * 4);
-        chunk = @min(chunk, budget / (@as(u64, K) * R * 8));
+        var chunk: u64 = budget / (@as(u64, K) * R * 8);
         chunk = @min(chunk, budget / (@as(u64, K) * d.per * 8));
         chunk = std.math.clamp(chunk / 64 * 64, 64, 1024);
         const cb: u32 = @intCast(@min(chunk, n));
-        g.ensure(&self.polar, @as(u64, cb) * R * M * 4);
         g.ensure(&self.pspec, @as(u64, K) * R * cb * 8);
         g.ensure(&self.prod, @as(u64, K) * cb * d.per * 8);
         g.ensure(&self.part, @as(u64, cb) * groups * 12);
-        const tpl = 2048 / d.mo;
+        const tpl = groupOf(d.mo);
         var a0: u32 = 0;
         while (a0 < n) : (a0 += cb) {
             const nb = @min(cb, n - a0);
             var p = b0;
             p.n = nb;
-            p.grid_x = 1;
-            self.run("dir_polar", p, Gpu.flat(nb)[0], Gpu.flat(nb)[1], 1, &.{ pats.at(1), items.range(2, @as(u64, a0) * 16, @as(u64, nb) * 16), self.polar.at(3) });
-            p.nt = nb;
-            p.t0 = 0;
-            self.run1("dir_rfft", p, nb * R, &.{ self.polar.at(4), self.pspec.at(5) });
+            // (a workgroup takes 1024 / M pairs of rings of a pattern)
+            const per_wg = 1024 / M;
+            const wgs = nb * (((R + 1) / 2 + per_wg - 1) / per_wg);
+            self.run1("hy_spec", p, wgs, &.{ pats.at(1), items.range(2, @as(u64, a0) * 16, @as(u64, nb) * 16), self.pspec.at(5) });
             var gfirst: u32 = 0;
             for (0..d.n_slices) |si| {
                 const s: u32 = @intCast(si);
@@ -337,19 +362,20 @@ pub const Directions = struct {
                 var q = b0;
                 q.n = nb;
                 q.nt = cnt;
-                self.run("dir_gemm", q, (nb + 63) / 64, (cnt + 63) / 64, K, &.{ self.pspec.at(7), d.slices[s].at(6), self.prod.at(9) });
+                self.run("hy_gemm", q, (nb + 63) / 64, (cnt + 63) / 64, K, &.{ self.pspec.at(7), d.slices[s].at(6), self.prod.at(9) });
                 const ng = (cnt + tpl - 1) / tpl;
                 q.t0 = gfirst;
                 q.groups = groups;
                 // (the slice's first template is gfirst · tpl: slices are whole groups)
-                self.run("dir_peak", q, ng, nb, 1, &.{ self.prod.at(10), d.den.at(11), self.part.at(12) });
+                const binds = [_]Bind{ self.prod.at(10), d.den.at(11), self.part.at(12) };
+                if (d.mo == 256) self.run("hy_peak256", q, ng, nb, 1, &binds) else self.run("hy_peak", q, ng, nb, 1, &binds);
                 gfirst += ng;
             }
             var f = b0;
             f.n = nb;
             f.groups = groups;
             f.out0 = a0;
-            self.run1("dir_fold", f, (nb + 63) / 64, &.{ self.part.at(13), d.q0.at(14), peaks.at(15) });
+            self.run1("hy_fold", f, (nb + 63) / 64, &.{ self.part.at(13), d.q0.at(14), peaks.at(15) });
         }
     }
 };

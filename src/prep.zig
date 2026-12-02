@@ -205,7 +205,7 @@ pub const Prep = struct {
             self.perPixel("combine", p, &.{ fine.at(3), free[2].at(4), free[0].at(2) });
             take(&cur, &free, 0);
         }
-        if (o.weights) |wt| self.perPixel("weigh", p, &.{ cur.at(2), wt.at(4) });
+        if (o.weights) |wt| self.perImage("weigh", p, &.{ cur.at(2), wt.at(4) });
         if (o.normalize) self.perImage("normalize", p, &.{cur.at(2)});
         if (cur.id != img.id) g.copy(cur, 0, img, 0, bytes);
     }

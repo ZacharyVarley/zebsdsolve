@@ -488,7 +488,7 @@ try {
     const inMore = more.contains(document.getElementById("btn-h5oina")) && more.contains(document.getElementById("btn-json"));
     const shown = () => [...document.querySelectorAll('.fields[data-group="index"] .field')].filter((f) => !f.hidden).map((f) => f.dataset.key).join();
     const pick = async (v) => { const sel = document.querySelector('.field[data-key="method"] select'); sel.value = v; sel.dispatchEvent(new Event("change")); await new Promise((r) => setTimeout(r, 200)); return shown(); };
-    const methods = { spherical: shown(), dictionary: await pick("dictionary"), pca: await pick("pca"), tpca: await pick("2dtpca"), dirs: await pick("directions") };
+    const methods = { spherical: shown(), dictionary: await pick("dictionary"), pca: await pick("pca"), hybrid: await pick("hybrid") };
     await pick("spherical");
     const adv = document.getElementById("index-advanced");
     return { order, bars, inMore, moreHidden: more.hidden, methods, sweepsInAdvanced: adv.contains(document.querySelector('.field[data-key="sweeps"]')),
@@ -496,7 +496,7 @@ try {
       noKeySection: ![...document.querySelectorAll(".sub > summary")].some((s) => s.textContent.trim() === "IPF key"), method: window.ze.settings.method };`);
   check("the menus and the method's parameters are where they belong",
     ui.order[0] === "file-menu" && ui.order[1] === "brand" && ui.bars && ui.inMore && ui.moreHidden
-    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_antialias" && ui.methods.pca === "method,dict_grid,dict_antialias,pca_components,pca_epochs" && ui.methods.tpca === "method,dict_grid,dict_antialias,pca_components,tpca_sample" && ui.methods.dirs === "method,dir_spacing_deg,dict_antialias,dir_angles,dir_frequencies"
+    && ui.methods.spherical === "method,bandwidth" && ui.methods.dictionary === "method,dict_grid,dict_antialias" && ui.methods.pca === "method,dict_grid,dict_antialias,pca_components,pca_epochs" && ui.methods.hybrid === "method,hybrid_spacing_deg,dict_antialias,hybrid_angles,hybrid_frequencies"
     && ui.sweepsInAdvanced && ui.noSweepsSection && ui.noKeySection && ui.method === "spherical", JSON.stringify(ui));
   // another colouring from the Index tab: the map and its key follow it
   const keyed = await evaluate(`
@@ -554,7 +554,7 @@ try {
     for (let i = 0; i < cd.length; i += 4) if (cd[i] + cd[i + 1] + cd[i + 2] > 300) lit++;
     const view = { noise: noiseCap(), still: document.getElementById("bg-static-cap").textContent, map: document.getElementById("bg-noise").width, lit };
     // the weights the noise gives: under shot noise alone (counted electrons) the same for every
-    // pixel the patterns light; none under CLAHE, the map saying so
+    // pixel the patterns light; the same under CLAHE
     const pick = document.getElementById("bg-map");
     pick.value = "weights";
     pick.dispatchEvent(new Event("change"));
@@ -566,9 +566,11 @@ try {
     const clahe = document.querySelector('.field[data-key="clahe"] input');
     clahe.checked = true;
     clahe.dispatchEvent(new Event("change", { bubbles: true }));
-    for (let i = 0; i < 50 && !/CLAHE/.test(noiseCap()); i++) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 300));
+    for (let i = 0; i < 100 && !/^\\s*0\\.00\\s/.test(noiseCap()); i++) await new Promise((r) => setTimeout(r, 100));
     weights.clahe = noiseCap();
-    weights.flat = [...(await window.ze.pattern(0, "weights"))].every((v) => v === 1);
+    const under = await window.ze.pattern(0, "weights");
+    weights.same = under.every((v, i) => v === wts[i]);
     weights.dim = document.querySelector('.field[data-key="noise_weights"]').dataset.off;
     clahe.checked = false;
     clahe.dispatchEvent(new Event("change", { bubbles: true }));
@@ -584,8 +586,8 @@ try {
   check("the noise is drawn beside the static background, and the master's smoothing says what it is",
     /^\s*[\d.]+\s+[\d.]+$/.test(noise.view.noise) && /^static background · [\d,]+ patterns/.test(noise.view.still) && noise.view.map > 1 && noise.view.lit > 100 && /footprint/.test(noise.smooth) && /levels/.test(noise.smooth),
     `${noise.view.still}; ${noise.view.noise}; ${noise.view.lit} pixels of the curve; ${noise.smooth}`);
-  check("the noise's weights: the same for every pixel under shot noise alone, none under CLAHE",
-    /^\s*[\d.]+\s+[\d.]+$/.test(noise.weights.cap) && noise.weights.spread < 0.05 && noise.weights.share > 0.5 && /none under CLAHE/.test(noise.weights.clahe) && noise.weights.flat && noise.weights.dim === "1",
+  check("the noise's weights: the same for every pixel under shot noise alone, and under CLAHE",
+    /^\s*[\d.]+\s+[\d.]+$/.test(noise.weights.cap) && noise.weights.spread < 0.05 && noise.weights.share > 0.5 && /^\s*[\d.]+\s+[\d.]+$/.test(noise.weights.clahe) && noise.weights.same && noise.weights.dim !== "1",
     JSON.stringify(noise.weights));
   // back to the example for what follows
   await evaluate(`${job("btn-example")} return 1;`);
@@ -667,12 +669,12 @@ try {
   const mix = await again();
   check("dictionary components first, the correlation for the rest", mix.median < 0.6 && mix.within3 > 0.965 && mix.bySweep[0] > 3300 && mix.bySweep[1] > 0,
     `median ${mix.median.toFixed(3)}°, within 3°: ${(100 * mix.within3).toFixed(1)} %, accepted by the components: ${mix.bySweep[0]}, by the correlation: ${mix.bySweep[1]}, never: ${mix.bySweep[-1] || 0}`);
-  // the same with 2DTPCA's components first: the plan names it, and it indexes
-  await evaluate(`${setField("sweep_method", "2dtpca")} return 1;`);
+  // the same with the hybrid search first: the plan names it, and it indexes
+  await evaluate(`${setField("sweep_method", "hybrid")} return 1;`);
   const mixt = await again();
   const plan = await evaluate(`return window.ze.sweepPlan.map((p) => p.method).join();`);
-  check("2DTPCA's components first, the correlation for the rest", plan === "2dtpca,spherical" && mixt.median < 0.6 && mixt.within3 > 0.965 && mixt.bySweep[0] > 3300,
-    `plan ${plan}; median ${mixt.median.toFixed(3)}°, within 3°: ${(100 * mixt.within3).toFixed(1)} %, accepted by the components: ${mixt.bySweep[0]}, by the correlation: ${mixt.bySweep[1]}`);
+  check("the hybrid search first, the correlation for the rest", plan === "hybrid,spherical" && mixt.median < 0.6 && mixt.within3 > 0.965 && mixt.bySweep[0] > 3300,
+    `plan ${plan}; median ${mixt.median.toFixed(3)}°, within 3°: ${(100 * mixt.within3).toFixed(1)} %, accepted by the hybrid search: ${mixt.bySweep[0]}, by the correlation: ${mixt.bySweep[1]}`);
   await evaluate(`${setField("sweeps", 1)} ${setField("sweep_method", "same")} return 1;`);
 
   // the map zooms in about the pointer and never out past the whole map

@@ -7,9 +7,9 @@ const std = @import("std");
 
 pub const Static = enum { none, average, file };
 pub const Background = enum { none, subtract, divide };
-pub const Method = enum { spherical, dictionary, pca, @"2dtpca", directions };
+pub const Method = enum { spherical, dictionary, pca, hybrid };
 /// What the sweeps before the last search with: the last one's method, or one of their own.
-pub const SweepMethod = enum { same, spherical, dictionary, pca, @"2dtpca", directions };
+pub const SweepMethod = enum { same, spherical, dictionary, pca, hybrid };
 pub const PhaseBy = enum { nmi, ncc };
 /// How the fit patterns' scores under the candidate pattern centres become one choice.
 pub const PcVote = enum { ballots, mean };
@@ -154,14 +154,14 @@ pub const Settings = struct {
     /// Each pixel weighed by the noise, for the correlation that tells the orientation best (a
     /// matched filter). A pattern's bands are a modulation of its background, so once the static
     /// background is taken away a pixel's signal is in proportion to its expected level μ (the
-    /// patterns' average there), while its noise variance is a μ + b (the scan's line, times
-    /// the pixel's own measured factor): the weight is μ / (a μ + b); μ² / (a μ + b) when the
-    /// dynamic background divides; μ / σ(μ) through the Anscombe transform, whose noise is the
-    /// same everywhere. Under shot noise alone every pixel weighs the same and nothing changes;
-    /// the brighter pixels count for more as read noise takes over. Not under CLAHE, whose
-    /// equalization remaps the levels the weights are worked out from, nor in the geometry
-    /// fits; indexing and the scores use them. The noise is measured on first need; with none
-    /// known, no weights.
+    /// patterns' average there), while its noise variance is a μ + b (the scan's line): the
+    /// weight is μ / (a μ + b); μ² / (a μ + b) when the dynamic background divides; μ / σ(μ)
+    /// through the Anscombe transform, whose noise is the same everywhere. Under shot noise
+    /// alone every pixel weighs the same and nothing changes; the brighter pixels count for
+    /// more as read noise takes over. A pattern is weighed about its weighted mean, and the
+    /// dictionaries' and the hybrid search's templates are normed under the same weights: the
+    /// weighted correlation. Not in the geometry fits; indexing and the scores use them. The
+    /// noise is measured on first need; with none known, no weights.
     noise_weights: bool = true,
     /// Quads of patterns the noise is measured on (fitNoise): three side by side along a map
     /// row and the middle's neighbour in the next row, their middles on a lattice over the
@@ -409,12 +409,10 @@ pub const Settings = struct {
     ///   pca         the same dictionary kept as its leading components (learned by Oja's rule
     ///               from a sample of it) and matched in those: the dictionary is simulated
     ///               once, and a comparison costs a component, not a pixel
-    ///   2dtpca      the same with 2DTPCA's components (tpca.zig): the t-product's along the
-    ///               pattern's width, then along those components, learned from a far smaller
-    ///               sample (`tpca_sample`)
-    ///   directions  a template per crystal direction at the pattern centre, from a Hopf grid's
-    ///               base (hopf.zig), every in-plane angle about the pattern centre at once by
-    ///               FFT (directions.zig); each pattern sampled about its own pattern centre
+    ///   hybrid      a dictionary of crystal directions at the pattern centre (a Hopf grid's
+    ///               base, hopf.zig) and every in-plane angle about it at once by FFT, as the
+    ///               spherical correlation finds its third angle (hybrid.zig); each pattern
+    ///               sampled about its own pattern centre
     method: Method = .spherical,
     /// Dictionary: its size. The orientations are a Hopf grid of the phase's rotations
     /// (hopf.zig, Zachary Varley's zxtalori), every orientation modulo them once and never cut at
@@ -425,22 +423,22 @@ pub const Settings = struct {
     /// Anti-aliasing of the dictionary in orientation: each entry is the mean of 3 × 3 × 3
     /// simulations spread over its grid step (its orientation and those a third of a step from
     /// it along the grid's three axes and their combinations: two across its direction, one along
-    /// its fibre), a box filter before the grid samples, rather than the simulation at its orientation alone. A pattern's orientation
-    /// lies anywhere within the step; the mean is the template that correlates best with it on
-    /// the whole. On the nickel scan with read noise of 14 levels added (CLAHE on, grid 40) the
+    /// its fibre), a box filter before the grid samples, rather than the simulation at its
+    /// orientation alone. A pattern's orientation lies anywhere within the step; the mean is the
+    /// template that correlates best with it on the whole. On the nickel scan with read noise of 14 levels added (CLAHE on, grid 40) the
     /// best entry found the orientation within 3° for 84 % of the patterns where entries at their
     /// orientation alone found it for 76 %, and the means need a third of the components.
     dict_antialias: bool = true,
-    /// Directions: their spacing, degrees. The Hopf grid of the phase's rotations whose mesh is
+    /// Hybrid: the spacing of its crystal directions, degrees. The Hopf grid of the phase's rotations whose mesh is
     /// nearest that spacing is taken (its frequency and count are logged).
-    dir_spacing_deg: f64 = 2.5,
-    /// Directions: in-plane angles scored about the pattern centre, a power of two (256: 1.4°
+    hybrid_spacing_deg: f64 = 2.5,
+    /// Hybrid: in-plane angles scored about the pattern centre, a power of two (256: 1.4°
     /// apart).
-    dir_angles: u32 = 256,
-    /// Directions: the angular frequencies of each ring about the pattern centre kept, 0 … this
+    hybrid_angles: u32 = 256,
+    /// Hybrid: the angular frequencies of each ring about the pattern centre kept, 0 … this
     /// (below half the in-plane angles). Finer detail far from the pattern centre needs more;
     /// the cost grows in proportion.
-    dir_frequencies: u32 = 64,
+    hybrid_frequencies: u32 = 64,
     /// Patterns read and indexed per step.
     batch: u32 = 256,
 
@@ -472,22 +470,14 @@ pub const Settings = struct {
     /// What the sweeps before the last search with (`same`: as the last does, `method`). A
     /// cheap search first and the spherical correlation for what it leaves is the usual mix.
     sweep_method: SweepMethod = .same,
-    /// Components kept of a dictionary for `pca`, coefficients for `2dtpca` (k × p, k = p =
-    /// the square root when given). 0: as many as hold 98 % of the dictionary's variance, at most
-    /// 1024 for PCA and 2048 for 2DTPCA (fewer when the device's largest buffer cannot hold that
-    /// many for every entry); for 2DTPCA, k holds 99 % in the first stage and p the rest. 2DTPCA
-    /// holds less in as many coefficients (91 % in 32 × 32 of a grid of 50 where PCA's 1024 hold
-    /// 97 %), and its learning costs about the same for any number. Each entry is a unit pattern,
-    /// so the share its components keep is the share of its pattern; a match lost in what is
-    /// left is lost to noise first.
+    /// Components kept of a dictionary for `pca`. 0: as many as hold 98 % of the dictionary's
+    /// variance, of at most 1024 learned (fewer when the device's largest buffer cannot hold
+    /// that many for every entry). Each entry is a unit pattern, so the share its components
+    /// keep is the share of its pattern; a match lost in what is left is lost to noise first.
     pca_components: u32 = 0,
     /// Passes of Oja's rule over the sample of the dictionary the components are learned from
     /// (8192 entries, or 8 per component when more).
     pca_epochs: u32 = 2,
-    /// Dictionary entries 2DTPCA's components are learned from (the first of its shuffled
-    /// order). A frequency's covariance is over a pattern's rows (or its width), not its pixels,
-    /// so a few hundred estimate it.
-    tpca_sample: u32 = 512,
     /// A match is accepted, and its pattern left out of later sweeps, when its normalized mutual
     /// information with its simulation is at least `accept_nmi`: an absolute threshold, the
     /// same for every pattern. 0: the threshold comes from a calibration instead, made once for
@@ -555,10 +545,9 @@ pub const Settings = struct {
         if (self.dict_grid < 2 or self.dict_grid > 200) return error.BadSetting;
         if (self.sweeps < 1 or self.sweeps > 6) return error.BadSetting;
         if ((self.pca_components != 0 and (self.pca_components < 4 or self.pca_components > 2048)) or self.pca_epochs < 1 or self.pca_epochs > 16) return error.BadSetting;
-        if (self.tpca_sample < 16 or self.tpca_sample > 65536) return error.BadSetting;
-        if (!(self.dir_spacing_deg >= 0.5 and self.dir_spacing_deg <= 15)) return error.BadSetting;
-        if (self.dir_angles < 64 or self.dir_angles > 1024 or (self.dir_angles & (self.dir_angles - 1)) != 0) return error.BadSetting;
-        if (self.dir_frequencies < 8 or 2 * self.dir_frequencies >= self.dir_angles) return error.BadSetting;
+        if (!(self.hybrid_spacing_deg >= 0.5 and self.hybrid_spacing_deg <= 15)) return error.BadSetting;
+        if (self.hybrid_angles < 64 or self.hybrid_angles > 1024 or (self.hybrid_angles & (self.hybrid_angles - 1)) != 0) return error.BadSetting;
+        if (self.hybrid_frequencies < 8 or 2 * self.hybrid_frequencies >= self.hybrid_angles) return error.BadSetting;
         if (self.sweep_bandwidth < 8 or self.sweep_bandwidth > 256 or self.sweep_dict_grid < 2 or self.sweep_dict_grid > 200) return error.BadSetting;
         if (self.nlpar_radius < 1 or self.nlpar_iterations < 1 or self.nlpar_radius * self.nlpar_iterations > 8 or !(self.nlpar_lambda > 0)) return error.BadSetting;
         if (@abs(self.scan_x_sign) != 1 or @abs(self.scan_y_sign) != 1) return error.BadSetting;
@@ -578,8 +567,7 @@ pub const Settings = struct {
             .spherical => .spherical,
             .dictionary => .dictionary,
             .pca => .pca,
-            .@"2dtpca" => .@"2dtpca",
-            .directions => .directions,
+            .hybrid => .hybrid,
         };
         const f = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(self.sweeps - 1));
         const between = struct {

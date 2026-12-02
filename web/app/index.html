@@ -386,7 +386,7 @@
           <div class="dock-view" id="dock-bg" hidden>
             <div class="bg-view" id="bg-body">
               <figure class="tile"><div class="well"><canvas id="bg-static" width="1" height="1"></canvas></div><figcaption id="bg-static-cap" title="The static background: the patterns' average (or the file's), subtracted from every pattern">static background</figcaption></figure>
-              <figure class="tile"><div class="well"><canvas id="bg-noise" width="1" height="1"></canvas></div><figcaption class="pick"><select id="bg-map" title="What the map shows: each detector pixel's noise against the scan's noise line at its mean level (1: as noisy as the line says); or each pixel's weight from the noise, its expected level over its noise variance (none under CLAHE, or when off)">
+              <figure class="tile"><div class="well"><canvas id="bg-noise" width="1" height="1"></canvas></div><figcaption class="pick"><select id="bg-map" title="What the map shows: each detector pixel's noise against the scan's noise line at its mean level (1: as noisy as the line says); or each pixel's weight from the noise, its expected level over its noise variance (none when off)">
                 <option value="noise">noise / line</option>
                 <option value="weights">weights</option>
               </select><span id="bg-noise-cap"></span></figcaption></figure>

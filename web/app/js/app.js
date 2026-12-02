@@ -243,8 +243,8 @@ const done = (name, on = true) => { $(`tab-${name}`).dataset.done = on ? "1" : "
 let fields = null;
 let votes = null;
 let planeView = null;
-const METHOD_NAMES = { spherical: "spherical", dictionary: "dictionary", pca: "dictionary PCA", "2dtpca": "2DTPCA", directions: "directions" };
-const sweepLabel = (p) => (p.method === "spherical" ? `spherical ${p.bandwidth}` : p.method === "directions" ? "directions" : `${METHOD_NAMES[p.method]} ${p.dictGrid}`);
+const METHOD_NAMES = { spherical: "spherical", dictionary: "dictionary", pca: "dictionary PCA", hybrid: "hybrid" };
+const sweepLabel = (p) => (p.method === "spherical" ? `spherical ${p.bandwidth}` : p.method === "hybrid" ? "hybrid" : `${METHOD_NAMES[p.method]} ${p.dictGrid}`);
 
 async function applySetting(key, value) {
   if (st.gpuLost) return;
@@ -2233,7 +2233,7 @@ async function showBg() {
     }
     // the noise against its line, or the weights the noise gives (none: say why)
     const which = $("bg-map").value;
-    const none = which === "weights" ? (!s.noise_weights ? "off" : s.clahe ? "none under CLAHE" : !st.noise ? "noise not measured" : "") : !st.noise ? "not measured" : "";
+    const none = which === "weights" ? (!s.noise_weights ? "off" : !st.noise ? "noise not measured" : "") : !st.noise ? "not measured" : "";
     if (none) { blank("bg-noise"); $("bg-noise-cap").textContent = ` ${none}`; }
     else {
       const m = await st.ze.pattern(0, which, false);

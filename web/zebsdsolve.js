@@ -359,20 +359,53 @@ function gpuImports(state) {
 function ioImports(state) {
   const files = state.files;
   // Load ranges of a file into wasm memory back to back; 0 on success. Slices load in
-  // parallel, a large range as several pieces (Chrome reads four pieces of a range together
-  // about three times as fast as the range whole), a few hundred at a time.
-  const PIECE = 4 << 20;
+  // parallel, a few hundred at a time, and a range of a megabyte or more as several equal
+  // pieces: a slice costs Chrome about as much as reading a megabyte, whatever its size, and
+  // slices read together share that. A batch of patterns (1.6 MB of 256 at 80 × 80) read whole
+  // came at 340 to 570 MB/s, as two pieces at 960 MB/s; eight pieces of 0.8 MB read at 1.1 GB/s,
+  // four of 4 MiB at 2.1 GB/s; pieces under 0.8 MB gained nothing.
+  const PIECE_MAX = 4 << 20, PIECE_MIN = 768 << 10;
+  const split = (pieces, o, n) => {
+    const k = Math.max(Math.ceil(n / PIECE_MAX), Math.min(8, Math.floor(n / PIECE_MIN)), 1);
+    const piece = Math.ceil(n / k);
+    for (let a = 0; a < n; a += piece) pieces.push([o + a, Math.min(piece, n - a)]);
+  };
+  const fetchAll = (file, pieces) => Promise.all(pieces.map(([o, n]) => file.slice(o, o + n).arrayBuffer()));
+  // Read-ahead: a range read right after the one before it (indexing reads its batches in
+  // order) starts the read of the next range of its size, which the next call then finds in
+  // hand or under way; the module otherwise waits for each batch's read before it records the
+  // next, and the reads were half the time (an 80 × 80 scan, 1024 patterns a batch). One range
+  // ahead, of at most 64 MiB; anything else drops it.
+  const AHEAD_MAX = 64 << 20;
+  let ahead = null, lastFile = null, lastEnd = -1;
   const load = async (id, off, len, dst) => {
     try {
       const t0 = performance.now();
       const file = files[id];
-      const pieces = [];
-      for (let i = 0; i < off.length; i++) {
-        for (let a = 0; a < len[i]; a += PIECE) pieces.push([off[i] + a, Math.min(PIECE, len[i] - a)]);
+      const single = off.length === 1;
+      const taken = single && ahead && ahead.file === file && ahead.off === off[0] && ahead.len === len[0] ? ahead : null;
+      ahead = null;
+      let pieces = [];
+      let first = null;
+      if (taken) {
+        pieces = taken.pieces;
+        first = taken.promise;
+      } else {
+        for (let i = 0; i < off.length; i++) split(pieces, off[i], len[i]);
+        first = fetchAll(file, pieces.slice(0, 512));
       }
+      if (single && file === lastFile && off[0] === lastEnd && len[0] <= AHEAD_MAX && off[0] + 2 * len[0] <= file.size) {
+        const next = [];
+        split(next, off[0] + len[0], len[0]);
+        ahead = { file, off: off[0] + len[0], len: len[0], pieces: next, promise: fetchAll(file, next) };
+        // (one never taken fails unseen)
+        ahead.promise.catch(() => {});
+      }
+      lastFile = single ? file : null;
+      lastEnd = single ? off[0] + len[0] : -1;
       let at = dst;
       for (let i0 = 0; i0 < pieces.length; i0 += 512) {
-        const bufs = await Promise.all(pieces.slice(i0, i0 + 512).map(([o, n]) => file.slice(o, o + n).arrayBuffer()));
+        const bufs = await (i0 === 0 ? first : fetchAll(file, pieces.slice(i0, i0 + 512)));
         // wasm memory may have grown while the slices loaded: take a fresh view
         const mem = new Uint8Array(state.memory.buffer);
         for (let k = 0; k < bufs.length; k++) {
@@ -452,7 +485,7 @@ const SIM_SUMMARY_SIZE = 56;
 const INDEX_STATUS = [["sweep", "u32", 0], ["sweeps", "u32", 4], ["bandwidth", "u32", 8], ["dictGrid", "u32", 12],
   ["done", "u64", 16], ["total", "u64", 24], ["region", "u64", 32], ["accepted", "u64", 40], ["methodId", "u32", 48]];
 const INDEX_STATUS_SIZE = 56;
-export const METHODS = ["spherical", "dictionary", "pca", "2dtpca", "directions"];
+export const METHODS = ["spherical", "dictionary", "pca", "hybrid"];
 
 export const LAUE = [null, "-1", "2/m", "mmm", "4/m", "4/mmm", "-3", "-3m", "6/m", "6/mmm", "m-3", "m-3m"];
 export const POINT_GROUPS = [null, "1", "-1", "2", "m", "2/m", "222", "mm2", "mmm", "4", "-4", "4/m", "422", "4mm", "-42m", "4/mmm",

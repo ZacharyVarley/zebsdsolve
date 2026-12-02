@@ -286,11 +286,11 @@ pub const Detector = struct {
         self.run("seed_dict", self.params(.{}, fr, n), (n + 63) / 64, &.{ self.poses.at(10), items.at(17), dict_q.at(19), self.dict_best.at(20) });
     }
 
-    /// Record: the direction search's templates [t0, t0 + nt) into `sims` (nt · rings ·
-    /// samples, directions.zig): the master on a polar grid about the pattern centre, rings
+    /// Record: the hybrid search's templates [t0, t0 + nt) into `sims` (nt · rings ·
+    /// samples, hybrid.zig): the master on a polar grid about the pattern centre, rings
     /// rho0 apart in gnomonic units, the ray a + ρ (cos θ e1 + sin θ e2), each template the mean
     /// over its `nsub` orientations in `quats` (detector.wgsl dir_templates).
-    pub fn dirTemplates(self: *Detector, m: MasterGpu, fr: Frame, a: [3]f32, e1: [3]f32, e2: [3]f32, rho0: f32, quats: Buf, nsub: u32, t0: u32, nt: u32, rings: u32, samples: u32) void {
+    pub fn hybridTemplates(self: *Detector, m: MasterGpu, fr: Frame, a: [3]f32, e1: [3]f32, e2: [3]f32, rho0: f32, quats: Buf, nsub: u32, t0: u32, nt: u32, rings: u32, samples: u32) void {
         const total: u64 = @as(u64, nt) * rings * samples;
         self.g.ensure(&self.sims, total * 4);
         var p = self.params(m, fr, nt);
@@ -302,7 +302,7 @@ pub const Detector = struct {
         p.dict0 = nsub;
         p.out0 = t0;
         p.lodx[1] = rho0;
-        self.run("dir_templates", p, @intCast((total + 255) / 256), &.{ m.buf.at(1), self.sims.at(4), quats.at(19) });
+        self.run("hybrid_templates", p, @intCast((total + 255) / 256), &.{ m.buf.at(1), self.sims.at(4), quats.at(19) });
     }
 
     /// Record: reset the dictionary's running best for `n_exp` patterns.
@@ -322,8 +322,9 @@ pub const Detector = struct {
     /// `t` into `sims`, zero-mean and unit-norm under the mask: each anti-aliased, the mean of
     /// 27 simulations over its grid step, when `jac` (per entry, the orientation's change over a
     /// third of a step along each of the grid's three axes) is given, else at its orientation
-    /// alone.
-    pub fn dictSims(self: *Detector, m: MasterGpu, fr: Frame, t: [3]f32, dict_q: Buf, jac: ?Buf, n: u32, dict0: u32) void {
+    /// alone. Their mean and norm are taken under the noise's weights `wt` when given (the
+    /// patterns carry them: Engine.noiseWeights).
+    pub fn dictSims(self: *Detector, m: MasterGpu, fr: Frame, t: [3]f32, dict_q: Buf, jac: ?Buf, wt: ?Buf, n: u32, dict0: u32) void {
         const hw: u64 = @as(u64, fr.pat_h) * fr.pat_w;
         self.g.ensure(&self.sims, n * hw * 4);
         var p = self.params(m, fr, n);
@@ -333,6 +334,6 @@ pub const Detector = struct {
         if (jac) |j| {
             self.run("project_antialias", p, groups, &.{ m.buf.at(1), self.sims.at(4), dict_q.at(19), j.at(22) });
         } else self.run("project_dict", p, groups, &.{ m.buf.at(1), self.sims.at(4), dict_q.at(19) });
-        self.run("sim_norm", p, n, &.{self.sims.at(4)});
+        if (wt) |w| self.run("sim_norm_w", p, n, &.{ self.sims.at(4), w.at(23) }) else self.run("sim_norm", p, n, &.{self.sims.at(4)});
     }
 };

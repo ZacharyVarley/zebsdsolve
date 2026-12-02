@@ -24,7 +24,8 @@
 //                 record, stamped with its batch's number
 //   nmi           normalized mutual information between each item's pattern and simulation
 //   sim_norm      zero mean and unit norm of simulated patterns under the mask
-//   dir_templates the direction search's templates on its polar grid (directions.zig)
+//   sim_norm_w    the same under the noise's weights as well
+//   hybrid_templates the hybrid search's templates on its polar grid (hybrid.zig)
 //
 // Experimental patterns arrive already zero-mean and unit-norm under the mask (prep.wgsl) and
 // zero outside it, so NCC = Σ (I − Ī) b / |I − Ī|.
@@ -100,6 +101,8 @@ struct DetP {
 // per dictionary entry: its orientation's change over a third of a grid step along each of the
 // grid's three axes, two across its direction and one along its fibre (project_antialias)
 @group(0) @binding(22) var<storage, read> dict_jac: array<vec4<f32>>;
+// each pixel's weight from the noise (Engine.noiseWeights), which prep has put into the patterns
+@group(0) @binding(23) var<storage, read> nweights: array<f32>;
 
 fn in_mask(row: f32, col: f32) -> bool {
     let dr = row - dp.mask.x;
@@ -354,14 +357,14 @@ fn project_antialias(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invoc
     sims[tid] = acc * (1.0 / 27.0);
 }
 
-// Templates of the direction search (directions.zig): the master on a polar grid about the
+// Templates of the hybrid search (hybrid.zig): the master on a polar grid about the
 // pattern centre, ring j at gnomonic radius (j + ½) ρ0 (lodx.y), n_exp samples a ring and n_dict
 // rings, the ray c2 + ρ (cos θ c1 + sin θ c0) (here c2 is the pattern centre's ray and c1, c0 an
 // orthonormal pair across it), the master's smoothing as a detector pixel that far from the
 // pattern centre reads it. Template t (from out0) is the mean over its dict0 sub-orientations,
 // dict_q[t · dict0 + s] (the anti-aliasing over its direction step).
 @compute @workgroup_size(256)
-fn dir_templates(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+fn hybrid_templates(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     let id = flat_id(wid, lid, dp.grid_x, 256u);
     let per = dp.n_dict * dp.n_exp;
     if (id >= dp.n_items * per) { return; }
@@ -792,6 +795,49 @@ fn sim_norm(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_ind
             if (in_mask(f32(i / dp.pat_w), f32(i % dp.pat_w))) { v = sims[b * hw + i] - mean; }
             sims[b * hw + i] = v;
             ss = ss + v * v;
+        }
+    }
+    red[lid] = vec2<f32>(ss, 0.0);
+    workgroupBarrier();
+    for (var off = 128u; off > 0u; off = off >> 1u) {
+        if (lid < off) { red[lid] = red[lid] + red[lid + off]; }
+        workgroupBarrier();
+    }
+    let inv = inverseSqrt(max(red[0].x, 1e-30));
+    if (live) {
+        for (var i = lid; i < hw; i = i + 256u) { sims[b * hw + i] = sims[b * hw + i] * inv; }
+    }
+}
+
+// The same under the noise's weights w as well: zero weighted mean, Σ w t² = 1. The patterns
+// come as w (p − p̄_w) (prep's weigh), so a template's product with them is the weighted
+// correlation's numerator, and this its norm.
+@compute @workgroup_size(256)
+fn sim_norm_w(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let b = wid.y * dp.grid_x + wid.x;
+    let hw = dp.pat_h * dp.pat_w;
+    let live = b < dp.n_items;
+    var acc = vec2<f32>(0.0, 0.0);
+    if (live) {
+        for (var i = lid; i < hw; i = i + 256u) {
+            if (in_mask(f32(i / dp.pat_w), f32(i % dp.pat_w))) { acc = acc + nweights[i] * vec2<f32>(sims[b * hw + i], 1.0); }
+        }
+    }
+    red[lid] = acc;
+    workgroupBarrier();
+    for (var off = 128u; off > 0u; off = off >> 1u) {
+        if (lid < off) { red[lid] = red[lid] + red[lid + off]; }
+        workgroupBarrier();
+    }
+    let mean = red[0].x / max(red[0].y, 1e-30);
+    workgroupBarrier();
+    var ss = 0.0;
+    if (live) {
+        for (var i = lid; i < hw; i = i + 256u) {
+            var v = 0.0;
+            if (in_mask(f32(i / dp.pat_w), f32(i % dp.pat_w))) { v = sims[b * hw + i] - mean; }
+            sims[b * hw + i] = v;
+            ss = ss + nweights[i] * v * v;
         }
     }
     red[lid] = vec2<f32>(ss, 0.0);

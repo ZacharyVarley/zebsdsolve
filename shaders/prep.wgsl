@@ -83,14 +83,6 @@ fn background(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
     img[tid] = img[tid] - other[tid % hw];
 }
 
-// each pixel times its weight (the noise's matched filter: Engine.noiseWeights)
-@compute @workgroup_size(256)
-fn weigh(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
-    let tid = flat_id(wid, lid, pp.grid_x, 256u);
-    let hw = pp.h * pp.w;
-    if (tid >= pp.n * hw) { return; }
-    img[tid] = img[tid] * other[tid % hw];
-}
 
 @compute @workgroup_size(256)
 fn combine(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
@@ -415,6 +407,32 @@ fn masked(i: u32) -> bool {
     let dr = f32(i / pp.w) - pp.mask.x;
     let dc = f32(i % pp.w) - pp.mask.y;
     return pp.mask.z <= 0.0 || dr * dr + dc * dc <= pp.mask.z;
+}
+
+// Each pixel's departure from the image's weighted mean under the mask, times its weight (the
+// noise's matched filter, Engine.noiseWeights: the weighted correlation's centring). A plain
+// product would print the weights' own shape on an image whose level is not zero, as CLAHE's is.
+@compute @workgroup_size(256)
+fn weigh(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let b = wid.y * pp.grid_x + wid.x;
+    let hw = pp.h * pp.w;
+    let live = b < pp.n;
+    var acc = vec2<f32>(0.0, 0.0);
+    if (live) {
+        for (var i = lid; i < hw; i = i + 256u) {
+            if (masked(i)) { acc = acc + other[i] * vec2<f32>(img[b * hw + i], 1.0); }
+        }
+    }
+    red[lid] = acc;
+    workgroupBarrier();
+    for (var off = 128u; off > 0u; off = off >> 1u) {
+        if (lid < off) { red[lid] = red[lid] + red[lid + off]; }
+        workgroupBarrier();
+    }
+    let mean = red[0].x / max(red[0].y, 1e-30);
+    if (live) {
+        for (var i = lid; i < hw; i = i + 256u) { img[b * hw + i] = other[i] * (img[b * hw + i] - mean); }
+    }
 }
 
 @compute @workgroup_size(256)
