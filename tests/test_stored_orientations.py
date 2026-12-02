@@ -347,6 +347,39 @@ class StoredOrientations(unittest.TestCase):
         finally:
             s.close()
 
+    def test_exports_use_latest_index_region(self):
+        src = self.write("oxford", "region")
+        out = Path(self.tmp.name) / "region.h5oina"
+        region = np.zeros((self.rows, self.cols), dtype=bool)
+        region[1:6, -4:] = True
+        # Different acquisition phase labels in the region make older cells outvote the
+        # last run if they participate in export phase matching.
+        with h5py.File(src, "r+") as f:
+            data, phases = f["1/EBSD/Data"], f["1/EBSD/Header/Phases"]
+            for label in (1, 2):
+                phases.copy(str(label), str(label + 2))
+            labels = data["Phase"][:]
+            labels[region.ravel() & (labels > 0)] += 2
+            data["Phase"][:] = labels
+
+        with Solver() as s:
+            s.open(src)
+            s.add_phase(NI)
+            s.add_phase(GAN)
+            s.set_geometry(**self.geometry)
+            s.frame = PLANTED["oxford"]
+            full = s.index()["phase"]
+            s.configure(roi_x=self.cols - 4, roi_y=1, roi_w=self.cols, roi_h=5)
+            s.index_begin()
+            s.configure(roi_x=0, roi_y=0, roi_w=0, roi_h=0)
+            self.assertEqual(s.index_step(), 0)
+            latest = s.results()["phase"]
+            np.testing.assert_array_equal(latest[~region], full[~region])
+            s.export(out)
+
+        with h5py.File(out, "r") as f:
+            np.testing.assert_array_equal(f["1/EBSD/Data/Phase"][:], np.where(region, latest + 3, 0).ravel())
+
     def test_oxford_scan_turn(self):
         """Which way the beam went: unturned (Scanning Rotation Angle 0) the other way from a
         half turn, as #13 found Oxford's files; the file's own pattern centres, where they
