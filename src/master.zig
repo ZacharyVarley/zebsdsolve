@@ -758,7 +758,7 @@ test "a master's grid symmetries copy what the lookup gives" {
     const gpa = std.testing.allocator;
     for ([_][]const u8{ "testdata/nickel/Ni_master_20kV.npz", "testdata/gan/GaN_master_20kV.npz" }) |path| {
         var f = File.open(gpa, path) catch |e| switch (e) {
-            error.FileNotFound => return, // run from the repo root
+            error.FileNotFound => return error.SkipZigTest, // run from the repo root
             else => return e,
         };
         defer f.close();
@@ -775,7 +775,7 @@ test "a master's grid symmetries copy what the lookup gives" {
 test "GaN's master is reduced by its own six rotations about c" {
     const gpa = std.testing.allocator;
     var m = load(gpa, "testdata/gan/GaN_master_20kV.npz") catch |e| switch (e) {
-        error.FileNotFound => return, // run from the repo root
+        error.FileNotFound => return error.SkipZigTest, // run from the repo root
         else => return e,
     };
     defer m.deinit();
@@ -811,7 +811,7 @@ test "GaN's master is reduced by its own six rotations about c" {
 test "the nickel master expands to a symmetric, normalized sphere" {
     const gpa = std.testing.allocator;
     var m = load(gpa, "testdata/nickel/Ni_master_20kV.npz") catch |e| switch (e) {
-        error.FileNotFound => return, // run from the repo root
+        error.FileNotFound => return error.SkipZigTest, // run from the repo root
         else => return e,
     };
     defer m.deinit();

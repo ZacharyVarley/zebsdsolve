@@ -1232,7 +1232,7 @@ pub fn toF64(t: Dtype, b: []const u8) !f64 {
 
 test "read the nickel scan like h5py" {
     const gpa = std.testing.allocator;
-    var f = File.open(gpa, "testdata/nickel/patterns_v2.h5") catch return; // run from the repo root
+    var f = File.open(gpa, "testdata/nickel/patterns_v2.h5") catch return error.SkipZigTest; // run from the repo root
     defer f.close();
     var h = try Hdf5.open(gpa, &f);
     var buf: [64]u8 = undefined;
