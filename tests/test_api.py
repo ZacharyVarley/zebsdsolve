@@ -105,7 +105,8 @@ def clahe_reference(img, grid, bins, clip):
     residual = (clipped - bins * np.floor(clipped / bins)).astype(int)
     c = c + ((clipped - residual) / bins)[..., None] + (np.arange(bins) < residual[..., None])
     cdf = np.clip(np.cumsum(c, -1) / voxels, 0, 1)
-    gy, gx = (np.arange(h) + 0.5) / h * (grid - 1), (np.arange(w) + 0.5) / w * (grid - 1)
+    gy = np.clip((np.arange(h) + pad_h + 0.5) / th - 0.5, 0, grid - 1)
+    gx = np.clip((np.arange(w) + pad_w + 0.5) / tw - 0.5, 0, grid - 1)
     y0, x0 = np.floor(gy).astype(int), np.floor(gx).astype(int)
     y1, x1 = np.minimum(y0 + 1, grid - 1), np.minimum(x0 + 1, grid - 1)
     fy, fx = (gy - y0)[:, None], (gx - x0)[None, :]

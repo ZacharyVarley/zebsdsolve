@@ -428,8 +428,9 @@ fn blur(j: u32, kind: u32, lid: u32, ib: u32, sb: u32) {
 
 // CLAHE. The image is stretched to [0, 1] between its extremes and padded by reflection at
 // its top and left to a whole number of tiles; each tile's histogram is clipped and what was
-// cut is spread over its levels; a pixel takes the equalized value from the four nearest
-// tiles' tables, each read between its two nearest levels.
+// cut is spread over its levels; a pixel takes the equalized value from the tables of the four
+// tiles whose centres are nearest (bilinearly between those centres, the outer tables held
+// beyond them, as OpenCV and scikit-image place them), each read between its two nearest levels.
 fn clahe_reflect(i: u32, n: u32, pad: u32) -> u32 {
     if (n <= 1u) { return 0u; }
     var x = i32(i) - i32(pad);
@@ -509,8 +510,9 @@ fn clahe(lid: u32, ib: u32, sb: u32, l: u32) {
         let row = i / w;
         let col = i % w;
         let v = clamp((img[ib + i] - lo) * k, 0.0, 1.0);
-        let gy = (f32(row) + 0.5) / f32(h) * f32(pp.tiles - 1u);
-        let gx = (f32(col) + 0.5) / f32(w) * f32(pp.tiles - 1u);
+        let last = f32(pp.tiles - 1u);
+        let gy = clamp((f32(row + pp.pad_h) + 0.5) / f32(pp.tile_h) - 0.5, 0.0, last);
+        let gx = clamp((f32(col + pp.pad_w) + 0.5) / f32(pp.tile_w) - 0.5, 0.0, last);
         let y0 = u32(floor(gy));
         let x0 = u32(floor(gx));
         let y1 = min(y0 + 1u, pp.tiles - 1u);
