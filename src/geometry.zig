@@ -64,6 +64,14 @@ pub const Geometry = extern struct {
         return rot.matMul(self.nominal(), rot.toMat(rot.so3Exp(self.rot)));
     }
 
+    /// `rot` with the detector tilt taken into it: the rotation away from the nominal attitude
+    /// of an untilted detector, which with detector_tilt_deg 0 gives the same `rotation`.
+    pub fn rotUntilted(self: *const Geometry) rot.Vec3 {
+        var flat = self.*;
+        flat.detector_tilt_deg = 0;
+        return rot.so3Log(rot.fromMat(rot.matMul(rot.transpose(flat.nominal()), self.rotation())));
+    }
+
     /// t in pixels of a pattern of rows × cols pixels (the stored size over the reduction).
     pub fn translation(self: *const Geometry, rows: f64, cols: f64) rot.Vec3 {
         return self.translationFor(self.pc, rows, cols);
@@ -133,6 +141,18 @@ test "pattern centre and pose are two views of one thing" {
     const tr = g.translation(61.0 / 2.5, 61.0 / 2.5);
     const back = Geometry.pcOf(g.rotation(), tr, 61.0 / 2.5, 61.0 / 2.5);
     for (0..3) |i| try std.testing.expectApproxEqAbs(g.pc[i], back[i], 1e-13);
+}
+
+test "a detector tilt taken into the rotation leaves the detector where it was" {
+    const g: Geometry = .{ .detector_tilt_deg = 4, .rot = .{ 0.01, -0.02, 0.005 } };
+    const flat: Geometry = .{ .rot = g.rotUntilted() };
+    for (g.rotation(), flat.rotation()) |a, b| try std.testing.expectApproxEqAbs(a, b, 1e-12);
+    // with no other rotation, the tilt alone about the column direction; with no tilt, rot
+    const tilt: Geometry = .{ .detector_tilt_deg = 4 };
+    const want: rot.Vec3 = .{ 0, std.math.degreesToRadians(4.0), 0 };
+    for (want, tilt.rotUntilted()) |a, b| try std.testing.expectApproxEqAbs(a, b, 1e-12);
+    const none: Geometry = .{ .rot = g.rot };
+    for (g.rot, none.rotUntilted()) |a, b| try std.testing.expectApproxEqAbs(a, b, 1e-12);
 }
 
 test "the beam's travel, in kikuchipy's scan convention, shifts the detector as kikuchipy's extrapolation says" {

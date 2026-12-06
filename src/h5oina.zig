@@ -384,7 +384,7 @@ pub fn write(e: *Engine) ![]u8 {
         if (!radians) continue;
         const kept = try out.dataset(original, l.name, v.*);
         for (l.node.attrs.items) |a| try out.attributeStored(kept, a.name, a.value);
-        const vals: [3]f64 = if (is_euler) scan_mod.oxfordDetectorEuler(e.geo.rot) else .{ std.math.degreesToRadians(e.geo.sample_tilt_deg), 0, 0 };
+        const vals: [3]f64 = if (is_euler) scan_mod.oxfordDetectorEuler(e.geo.rotUntilted()) else .{ std.math.degreesToRadians(e.geo.sample_tilt_deg), 0, 0 };
         const bytes = try out.arena.allocator().alloc(u8, v.bytes.len);
         for (0..count) |k| {
             if (v.dtype.size == 4) std.mem.writeInt(u32, bytes[4 * k ..][0..4], @bitCast(@as(f32, @floatCast(vals[k]))), .little) else std.mem.writeInt(u64, bytes[8 * k ..][0..8], @bitCast(vals[k]), .little);

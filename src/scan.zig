@@ -1190,4 +1190,10 @@ test "Oxford's detector orientation as the geometry's rotation, and back" {
     // the nominal itself is no rotation, and angles far from it are not read
     for (oxfordDetectorRot(.{ 0, std.math.pi / 2.0, 0 }).?) |v| try std.testing.expectApproxEqAbs(0, v, 1e-12);
     try std.testing.expect(oxfordDetectorRot(.{ 0, std.math.degreesToRadians(20.0), 0 }) == null);
+    // a detector tilted by 4° writes angles that, read back with no tilt, put the detector
+    // where it was (h5oina.zig writes rotUntilted)
+    const Geometry = @import("geometry.zig").Geometry;
+    const g: Geometry = .{ .detector_tilt_deg = 4, .rot = r };
+    const read: Geometry = .{ .rot = oxfordDetectorRot(oxfordDetectorEuler(g.rotUntilted())).? };
+    for (g.rotation(), read.rotation()) |a, b| try std.testing.expectApproxEqAbs(a, b, 1e-9);
 }
