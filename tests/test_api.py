@@ -778,7 +778,9 @@ def main():
         off[frac] = float(np.sqrt(((s.pattern(7) - unit(stored - gauss_reference(stored, frac * 60))) ** 2).sum()))
     check("the dynamic background is a Gaussian blur", off[0.15] < 0.02 and off[0.3] < 0.01 and off[0.5] < 0.01,
           "rms difference from the blur carried to the edges, as a share of the filtered pattern: " + ", ".join(f"{100 * v:.2f} % at sigma {k * 60:g} px" for k, v in off.items()))
-    s.configure(dynamic_sigma=0.15)
+    # CLAHE on the stored pattern alone: on a filtered one, the device's rounding and NumPy's
+    # differ enough to move a pixel to the next histogram level
+    s.configure(dynamic_sigma=0.15, dynamic_background="none")
     before = s.pattern(7)
     worst = 0.0
     for grid, bins, clip in ((4, 64, 40.0), (7, 32, 2.0), (8, 128, 40.0)):
