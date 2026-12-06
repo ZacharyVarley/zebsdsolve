@@ -630,6 +630,8 @@ def main():
     # the detector's noise measured from the scan, against the camera that made it; then the
     # generalized Anscombe transform: indexed as well, and the averaged view back in stored levels
     s.synthesize(toy_counts=10, toy_gain=2, toy_bias=0, toy_read_noise=3, toy_row_noise=1, toy_bits=0, toy_spot=0)
+    # (a Stop with nothing running does not stop the next call)
+    s.cancel()
     nz = s.fit_noise()
     noise_ok = abs(nz["a"] - 2) < 0.1 and abs(nz["b"] - 10) < 1 and abs(nz["row_sd"] - 1) < 0.15 and nz["col_sd"] < 0.2 and abs(nz["corr_x"]) < 0.03
     # (the settings stay 0: the scan's own line is used, which the transform measures itself)

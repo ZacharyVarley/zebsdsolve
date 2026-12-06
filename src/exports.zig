@@ -60,9 +60,11 @@ export fn ze_events(e: *Engine, buf: [*]u8, cap: usize) usize {
     return e.events.take(buf[0..cap]);
 }
 
-/// Ask the running fit or indexing to stop at its next step (it keeps what it has).
+/// Ask the running fit or indexing to stop at its next step (it keeps what it has). Every call
+/// that starts work clears the request first, so a Stop that comes after its job ended does not
+/// stop the next one; ze_index_step and ze_tune_trial go on with their job and keep it.
 export fn ze_cancel(e: *Engine) void {
-    e.cancel = true;
+    e.cancel.set(true);
 }
 
 // ── scan ──
@@ -96,7 +98,7 @@ export fn ze_set_patterns(e: *Engine, data: [*]const u8, len: usize, pixel: u32,
 /// (4 f32 per cell), `phase` (i32 per cell; −1: a blank cell) and `grain` (i32 per cell); n is
 /// toy_rows · toy_cols.
 export fn ze_synthesize(e: *Engine, quats: [*]f32, phase: [*]i32, grain: [*]i32, n: usize) i32 {
-    e.cancel = false;
+    e.cancel.set(false);
     e.synthesize(quats[0 .. 4 * n], phase[0..n], grain[0..n]) catch |err| return failed(e, "synthesize", err);
     e.geo_given = e.geo;
     return 0;
@@ -413,6 +415,7 @@ export fn ze_pattern_shape(e: *Engine, full: u32, out: *[2]u32) i32 {
 /// each pixel's weight from the noise (settings.noise_weights; 1 everywhere when there are
 /// none). With settings.anscombe, 2 comes back in stored levels by the exact unbiased inverse.
 export fn ze_pattern(e: *Engine, cell: u64, processed: u32, full: u32, out: [*]f32, len: usize) i32 {
+    e.cancel.set(false);
     if (processed > 5) return failed(e, "pattern", error.UnknownKind);
     e.pattern(cell, @enumFromInt(processed), e.viewLevel(full != 0), out[0..len]) catch |err| return failed(e, "pattern", err);
     return 0;
@@ -459,6 +462,7 @@ export fn ze_smoothing(e: *Engine, out: *Engine.Smoothing) i32 {
 
 /// Mean and standard deviation of the stored patterns of n cells (2 f32 per cell).
 export fn ze_pattern_stats(e: *Engine, cells: [*]const u64, n: usize, out: [*]f32, len: usize) i32 {
+    e.cancel.set(false);
     e.patternStats(cells[0..n], out[0..len]) catch |err| return failed(e, "pattern_stats", err);
     return 0;
 }
@@ -482,6 +486,7 @@ export fn ze_scan_overview(e: *Engine, out: ?[*]f32, cap: usize) i64 {
 /// Simulated patterns of a phase: n cells with n orientations (4 f32 each: w, x, y, z), at the
 /// reduced size or (`full`) the stored one.
 export fn ze_simulate(e: *Engine, phase: u32, cells: [*]const u64, quats: [*]const f32, n: usize, full: u32, out: [*]f32, len: usize) i32 {
+    e.cancel.set(false);
     e.simulate(phase, cells[0..n], quats[0 .. 4 * n], e.viewLevel(full != 0), out[0..len]) catch |err| return failed(e, "simulate", err);
     return 0;
 }
@@ -491,6 +496,7 @@ export fn ze_simulate(e: *Engine, phase: u32, cells: [*]const u64, quats: [*]con
 /// Measure the detector's noise from the scan (Engine.fitNoise): settings noise_a and noise_b
 /// take the line.
 export fn ze_fit_noise(e: *Engine, out: *noise.Report) i32 {
+    e.cancel.set(false);
     out.* = e.fitNoise() catch |err| return failed(e, "fit_noise", err);
     return 0;
 }
@@ -529,6 +535,7 @@ export fn ze_noise_phase(e: *Engine, i: u32, out: *noise.Report, curve: ?[*]f32,
 /// the patterns' variance about the average, pixels) per bin) when `cap` holds it: 0, or 1
 /// when the static background is not the patterns' average.
 export fn ze_background_stats(e: *Engine, out: *Engine.BackgroundStats, curve: ?[*]f32, cap: usize) i32 {
+    e.cancel.set(false);
     var c: [noise.BINS * 3]f32 = undefined;
     out.* = e.backgroundStats(&c) catch |err| switch (err) {
         error.NoAverage, error.NoScan => return 1,
@@ -700,6 +707,7 @@ export fn ze_tune_report(e: *Engine, seconds: f64) i32 {
 /// NMI on that scale, and with settings.accept_nmi 0 a match is accepted at
 /// out[0] + accept_z · out[1].
 export fn ze_chance(e: *Engine, phase: u32, out: *[2]f32) i32 {
+    e.cancel.set(false);
     e.calibrate() catch |err| return failed(e, "chance", err);
     if (phase >= e.chance_med.len) return failed(e, "chance", error.NoSuchPhase);
     out.* = .{ e.chance_med[phase], e.chance_spread[phase] };
@@ -722,6 +730,7 @@ export fn ze_sweep(e: *Engine, i: u32, out: *[3]u32) void {
 /// improved the match in radians, and the NMI's distance above chance in chance's standard
 /// deviations), phase-major.
 export fn ze_index_cells(e: *Engine, cells: [*]const u64, n: usize, out: [*]f32, len: usize) i32 {
+    e.cancel.set(false);
     const n_ph = e.phases.items.len;
     if (len != n_ph * n * 8) return failed(e, "index_cells", error.BadLength);
     const recs: []engine.Record = @as([*]engine.Record, @ptrCast(@alignCast(out)))[0 .. n_ph * n];
@@ -735,6 +744,7 @@ export fn ze_index_cells(e: *Engine, cells: [*]const u64, n: usize, out: [*]f32,
 /// the best phase's simulation into `sim`, at the reduced size or (`full`) the stored one.
 /// Returns that phase.
 export fn ze_cell_under(e: *Engine, cell: u64, geo: *const engine.Geometry, bandwidth: u32, full: u32, recs: [*]f32, n_recs: usize, sim: [*]f32, len: usize) i32 {
+    e.cancel.set(false);
     const n_ph = e.phases.items.len;
     if (n_ph == 0 or n_recs != n_ph * 8) return failed(e, "cell_under", error.BadLength);
     if (bandwidth < 8 or bandwidth > 256) return failed(e, "cell_under", error.BadSetting);
@@ -748,6 +758,7 @@ export fn ze_cell_under(e: *Engine, cell: u64, geo: *const engine.Geometry, band
 /// ze_index_cells with the search given instead of the settings': `method` in
 /// settings.Method's order, the spherical correlation's bandwidth, the dictionary's grid.
 export fn ze_index_cells_by(e: *Engine, cells: [*]const u64, n: usize, method: u32, bandwidth: u32, dict_grid: u32, out: [*]f32, len: usize) i32 {
+    e.cancel.set(false);
     const n_ph = e.phases.items.len;
     if (len != n_ph * n * 8) return failed(e, "index_cells", error.BadLength);
     if (method >= @typeInfo(@FieldType(engine.Search, "method")).@"enum".fields.len or bandwidth < 8 or bandwidth > 256 or dict_grid < 2 or dict_grid > 200) return failed(e, "index_cells", error.BadSetting);
