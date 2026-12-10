@@ -95,7 +95,8 @@ function gpuImports(state) {
   let blocking = new Set();
   let drained = null;
   const mem = () => state.memory.buffer;
-  const bytes = (ptr, len) => new Uint8Array(mem(), ptr, len);
+  // (the module's pointers arrive as signed numbers: above 2 GiB they are negative until >>> 0)
+  const bytes = (ptr, len) => new Uint8Array(mem(), ptr >>> 0, len);
   const endPass = () => { if (pass) { pass.end(); pass = null; } };
   const encoder = () => (enc ||= device.createCommandEncoder());
   // counters for ze.stats(): what an operation cost in GPU round trips
@@ -127,7 +128,7 @@ function gpuImports(state) {
     pass.dispatchWorkgroups(Math.max(1, x), Math.max(1, y), Math.max(1, z));
   };
   const bindEntries = (bindsPtr, n) => {
-    const v = new DataView(mem(), bindsPtr, n * 24);
+    const v = new DataView(mem(), bindsPtr >>> 0, n * 24);
     const entries = [];
     for (let i = 0; i < n; i++) {
       const o = i * 24;
@@ -210,7 +211,7 @@ function gpuImports(state) {
 
   return {
     limits(out) {
-      const v = new DataView(mem(), out, 40);
+      const v = new DataView(mem(), out >>> 0, 40);
       const L = device.limits;
       v.setBigUint64(0, BigInt(L.maxStorageBufferBindingSize), true);
       v.setBigUint64(8, BigInt(L.maxBufferSize), true);
@@ -249,7 +250,7 @@ function gpuImports(state) {
         const data = bytes(ptr, len).slice();
         defer(() => { if (!state.deviceLoss) device.queue.writeBuffer(b, offset, data); });
       }
-      else device.queue.writeBuffer(b, offset, mem(), ptr, len);
+      else device.queue.writeBuffer(b, offset, mem(), ptr >>> 0, len);
     },
     // Starts compiling and returns at once; the first dispatch that needs it holds the queue
     // until it is ready.
@@ -303,7 +304,7 @@ function gpuImports(state) {
       const a = bufs[src];
       const padded = Math.ceil(size / 4) * 4;
       const staging = device.createBuffer({ size: padded, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-      const r = { staging, size, dst, seq, promise: null, issued: false };
+      const r = { staging, size, dst: dst >>> 0, seq, promise: null, issued: false };
       state.reads.push(r);
       const op = () => {
         if (state.deviceLoss) return;
@@ -403,7 +404,7 @@ function ioImports(state) {
       }
       lastFile = single ? file : null;
       lastEnd = single ? off[0] + len[0] : -1;
-      let at = dst;
+      let at = dst >>> 0;
       for (let i0 = 0; i0 < pieces.length; i0 += 512) {
         const bufs = await (i0 === 0 ? first : fetchAll(file, pieces.slice(i0, i0 + 512)));
         // wasm memory may have grown while the slices loaded: take a fresh view
@@ -416,14 +417,14 @@ function ioImports(state) {
       }
       state.io.reads++;
       state.io.slices += pieces.length;
-      state.io.bytes += at - dst;
+      state.io.bytes += at - (dst >>> 0);
       state.io.ms += performance.now() - t0;
       return 0;
     } catch (e) { state.errors.push(`file read: ${e.message || e}`); return 1; }
   };
   return {
     open(ptr, len) {
-      const name = utf8.decode(new Uint8Array(state.memory.buffer, ptr, len));
+      const name = utf8.decode(new Uint8Array(state.memory.buffer, ptr >>> 0, len));
       const m = /^@(\d+):/.exec(name);
       const id = m ? +m[1] : 0;
       return files[id] ? id : 0;
@@ -432,7 +433,7 @@ function ioImports(state) {
     read: new WebAssembly.Suspending((id, offset, dst, len) => load(id, [offset], [len], dst)),
     readv: new WebAssembly.Suspending((id, n, offs, lens, dst) =>
       // the ranges, copied out: wasm memory may grow while the slices load
-      load(id, new Float64Array(state.memory.buffer, offs, n).slice(), new Uint32Array(state.memory.buffer, lens, n).slice(), dst)),
+      load(id, new Float64Array(state.memory.buffer, offs >>> 0, n).slice(), new Uint32Array(state.memory.buffer, lens >>> 0, n).slice(), dst)),
     // the engine closes a file when it is done with it; the Blob stays for a later open
     close() {},
   };
@@ -535,10 +536,10 @@ export class Zebsdsolve {
       state.warm = { fp, saved, codes: new Map(), list: [], timer: null };
     }
     const env = {
-      ze_log(ptr, len) { console.warn("zebsdsolve:", utf8.decode(new Uint8Array(state.memory.buffer, ptr, len))); },
+      ze_log(ptr, len) { console.warn("zebsdsolve:", utf8.decode(new Uint8Array(state.memory.buffer, ptr >>> 0, len))); },
       // progress events from long operations (fits, indexing): one JSON object each
       ze_event(ptr, len) {
-        const ev = JSON.parse(utf8.decode(new Uint8Array(state.memory.buffer, ptr, len)));
+        const ev = JSON.parse(utf8.decode(new Uint8Array(state.memory.buffer, ptr >>> 0, len)));
         for (const fn of state.listeners) try { fn(ev); } catch (e) { console.error(e); }
       },
     };
@@ -600,7 +601,7 @@ export class Zebsdsolve {
   _frame(fn) {
     const held = [];
     const f = {
-      alloc: (n) => { const p = this.x.ze_alloc(Math.max(n, 8)); if (!p) throw new Error("zebsdsolve: out of memory"); held.push([p, Math.max(n, 8)]); return p; },
+      alloc: (n) => { const p = this.x.ze_alloc(Math.max(n, 8)) >>> 0; if (!p) throw new Error("zebsdsolve: out of memory"); held.push([p, Math.max(n, 8)]); return p; },
       f32: (arr) => { const p = f.alloc(arr.length * 4); new Float32Array(this.mem, p, arr.length).set(arr); return p; },
       u64: (arr) => { const p = f.alloc(arr.length * 8); const v = new BigUint64Array(this.mem, p, arr.length); for (let i = 0; i < arr.length; i++) v[i] = BigInt(arr[i]); return p; },
       str: (s) => { const b = utf8enc.encode(s); const p = f.alloc(b.length); new Uint8Array(this.mem, p, b.length).set(b); return [p, b.length]; },
