@@ -79,7 +79,9 @@ pub fn allowed(centring: u8, h: i32, k: i32, l: i32) bool {
 }
 
 /// A site's orbit under the operators: distinct images wrapped into [0, 1), in a canonical
-/// order (by their positions on a grid of `eps`).
+/// order (by their positions on a grid of `eps`). Images closer than `same` along every axis,
+/// across the cell's edges too, are one atom: a CIF that gives 1/3 as 0.3333 puts a special
+/// position's images 1e-4 apart, which the grid alone would count as three atoms.
 fn orbit(gpa: std.mem.Allocator, ops: []const Op, p: [3]f64) ![][3]f64 {
     const eps = 1e-4;
     var imgs: std.ArrayList([3]f64) = .empty;
@@ -110,11 +112,16 @@ fn orbit(gpa: std.mem.Allocator, ops: []const Op, p: [3]f64) ![][3]f64 {
         }
     };
     std.mem.sort([3]f64, imgs.items, {}, key.lt);
+    const same = 1e-3;
     var out: std.ArrayList([3]f64) = .empty;
     errdefer out.deinit(gpa);
-    for (imgs.items, 0..) |x, i| {
-        if (i > 0 and std.mem.eql(i64, &key.of(x), &key.of(imgs.items[i - 1]))) continue;
-        try out.append(gpa, x);
+    for (imgs.items) |x| {
+        const seen = for (out.items) |y| {
+            var near = true;
+            for (0..3) |i| near = near and @abs(x[i] - y[i] - @round(x[i] - y[i])) < same;
+            if (near) break true;
+        } else false;
+        if (!seen) try out.append(gpa, x);
     }
     return out.toOwnedSlice(gpa);
 }
@@ -434,4 +441,19 @@ test "a cell: nickel's orbit, metrics and point group" {
     try std.testing.expectApproxEqRel(@as(f64, 4 * 58.6934 / (0.3524 * 0.3524 * 0.3524 * 602.214076)), cell.density, 1e-12);
     try std.testing.expect(cell.centro);
     try std.testing.expect(allowed('F', 1, 1, 1) and !allowed('F', 1, 0, 0));
+}
+
+test "a special position given to four decimals is one atom, not three" {
+    // GaN (P6_3mc, Ga and N on 2b at (1/3, 2/3, z)), its coordinates written to four decimals
+    // and to six: the same two atoms per site and the same density (6.09 g/cm³)
+    const gpa = std.testing.allocator;
+    var density: [2]f64 = undefined;
+    for ([_][2]f64{ .{ 0.3333, 0.6667 }, .{ 0.333333, 0.666667 } }, &density) |xy, *d| {
+        var cell = try Cell.init(gpa, 186, .{ 3.189, 3.189, 5.185, 90, 90, 120 }, &.{ .{ .z = 31, .xyz = .{ xy[0], xy[1], 0 } }, .{ .z = 7, .xyz = .{ xy[0], xy[1], 0.377 } } });
+        defer cell.deinit();
+        for (cell.sites) |site| try std.testing.expectEqual(@as(usize, 2), site.positions.len);
+        d.* = cell.density;
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 6.09), density[0], 0.01);
+    try std.testing.expectApproxEqRel(density[1], density[0], 1e-12);
 }
