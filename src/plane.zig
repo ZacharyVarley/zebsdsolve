@@ -164,7 +164,7 @@ pub fn fitTheta(which: Model, pts: []const Point, fr: Frame) ?[N]f64 {
     var theta: [N]f64 = @splat(0);
     var count: usize = 0;
     for (pts) |p| count += @intFromBool(p.used);
-    if (count * 3 < all.len + 1) return null;
+    if (count * 3 < all.len + 1 or !spans(which, pts)) return null;
     var it: u32 = 0;
     const most: u32 = if (which == .projective) 40 else 1;
     while (it < most) : (it += 1) {
@@ -229,6 +229,33 @@ pub fn fitTheta(which: Model, pts: []const Point, fr: Frame) ?[N]f64 {
     }
     if (which == .projective and !bounded(theta)) return null;
     return theta;
+}
+
+/// Whether the points that are `used` tell the model's unknowns apart: the line needs two
+/// rows, the planes three points off one line (through points on one row or one column every
+/// plane that holds them fits, and the solve returns any one of them).
+fn spans(which: Model, pts: []const Point) bool {
+    var first: ?Point = null;
+    var second: ?Point = null;
+    for (pts) |p| {
+        if (!p.used) continue;
+        const a = first orelse {
+            first = p;
+            continue;
+        };
+        switch (which) {
+            .centre => return true,
+            .line => if (p.row != a.row) return true,
+            .affine, .projective => {
+                const b = second orelse {
+                    if (p.row != a.row or p.col != a.col) second = p;
+                    continue;
+                };
+                if ((b.col - a.col) * (p.row - a.row) != (b.row - a.row) * (p.col - a.col)) return true;
+            },
+        }
+    }
+    return which == .centre and first != null;
 }
 
 /// Whether the denominator stays above a tenth of its value at the map's middle over the whole
@@ -425,6 +452,31 @@ test "a projective plane through points that hardly move keeps its slopes near z
         try std.testing.expect(@abs(theta[9]) + @abs(theta[10]) < 0.01);
         for (0..3) |k| try std.testing.expectApproxEqAbs(y[k], theta[3 * k + 2], 0.003);
     }
+}
+
+test "points on one row or one column tell no plane, and on one row no line" {
+    const fr = Frame.of(40, 60, 1.25);
+    const A: [12]f64 = .{ -4.0e-4, 1.0e-5, 0.43, 2.0e-5, -3.6e-4, 0.22, -1.0e-5, 1.3e-4, 0.5, 0, 0, 1 };
+    var row: [9]Point = undefined;
+    var col: [9]Point = undefined;
+    var diag: [9]Point = undefined;
+    for (0..9) |i| {
+        const t: f64 = @floatFromInt(i * 6 + 2);
+        for ([_]*Point{ &row[i], &col[i], &diag[i] }, [_][2]f64{ .{ 13, t }, .{ t, 21 }, .{ t, 1.5 * t - 1 } }) |p, rc| {
+            const pc = at(A, rc[0], rc[1]);
+            p.* = .{ .row = rc[0], .col = rc[1], .y = .{ pc[0] * fr.aspect, pc[1], pc[2] } };
+        }
+    }
+    for ([_]Model{ .affine, .projective }) |m| {
+        for ([_][]const Point{ &row, &col, &diag }) |pts| try std.testing.expect(fitModel(m, pts, fr) == null);
+    }
+    try std.testing.expect(fitModel(.line, &row, fr) == null);
+    // a line needs its rows apart, not its columns; one centre needs one point
+    try std.testing.expect(fitModel(.line, &col, fr) != null);
+    try std.testing.expect(fitModel(.centre, &row, fr) != null);
+    // one point off the row is enough
+    row[4].row = 15;
+    try std.testing.expect(fitModel(.affine, &row, fr) != null);
 }
 
 test "the plane of the model's own scan says the model's geometry" {
