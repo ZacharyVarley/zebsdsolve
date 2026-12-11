@@ -1130,6 +1130,16 @@ pub const Engine = struct {
         return @as(usize, i.pat_h) * i.pat_w * bytesPerPixel(i.pixel);
     }
 
+    /// Make a list `n` long, its contents undefined: exactly as much room as that, and what it
+    /// held given up first when it must grow (these are the largest buffers on the host).
+    fn hold(comptime T: type, gpa: Allocator, list: *std.ArrayList(T), n: usize) !void {
+        if (list.capacity < n) {
+            list.clearAndFree(gpa);
+            try list.ensureTotalCapacityPrecise(gpa, n);
+        }
+        list.items.len = n;
+    }
+
     /// The stored bytes of the given cells, back to back (padded to whole words). Ascending
     /// cells of a file are fetched together. `cached`: for indexing, which reads ahead: what
     /// was read ahead is handed over as it lies, and with neighbours shared between batches
@@ -1145,7 +1155,7 @@ pub const Engine = struct {
             return self.raw_host.items;
         }
         const total = std.mem.alignForward(usize, cells.len * pb, 4);
-        try self.raw_host.resize(self.gpa, total);
+        try hold(u8, self.gpa, &self.raw_host, total);
         const buf = self.raw_host.items;
         @memset(buf[cells.len * pb ..], 0);
         const out = buf[0 .. cells.len * pb];
@@ -1196,7 +1206,7 @@ pub const Engine = struct {
         for (miss, 0..) |m, j| {
             if (j == 0 or m.cell != miss[j - 1].cell) try self.miss_cells.append(gpa, m.cell);
         }
-        try self.miss_host.resize(gpa, self.miss_cells.items.len * pb);
+        try hold(u8, gpa, &self.miss_host, self.miss_cells.items.len * pb);
         try s.readCells(self.miss_cells.items, self.miss_host.items);
         var u: usize = 0;
         for (miss, 0..) |m, j| {
@@ -1219,7 +1229,13 @@ pub const Engine = struct {
         self.ahead_reduced = false;
         var list = cells;
         if (self.set.nlpar) {
-            _ = self.nlparWindow(cells) catch return;
+            // (the first part of the batch, when it is averaged in parts)
+            var px_max: u64 = 1;
+            for ([_]Stage{ .search, .refine, .score }) |st| {
+                const hw = self.patternShape(self.levelOf(st)) catch return;
+                px_max = @max(px_max, @as(u64, hw[0]) * hw[1]);
+            }
+            _ = self.nlparPart(cells, cells.len, self.nlparMost(px_max) catch return) catch return;
             list = self.nl_cells.items;
         } else if (self.cache.pb != 0) {
             // (no batch shares neighbours with the next any more)
@@ -1242,7 +1258,7 @@ pub const Engine = struct {
         // as long as a read, so it is made here too, while the device works; averaged ones are
         // gathered window by window)
         if (self.source != .file and !reduced and self.set.nlpar) return;
-        self.ahead_host.resize(gpa, std.mem.alignForward(usize, list.len * pb, 4)) catch return;
+        hold(u8, gpa, &self.ahead_host, std.mem.alignForward(usize, list.len * pb, 4)) catch return;
         @memset(self.ahead_host.items[list.len * pb ..], 0);
         const bytes = self.ahead_host.items[0 .. list.len * pb];
         switch (self.source) {
@@ -1256,7 +1272,7 @@ pub const Engine = struct {
         self.ahead_bytes = true;
         if (!reduced) return;
         const hw = self.patternShape(.reduced) catch return;
-        self.ahead_red.resize(gpa, list.len * @as(usize, hw[0]) * hw[1]) catch return;
+        hold(f32, gpa, &self.ahead_red, list.len * @as(usize, hw[0]) * hw[1]) catch return;
         reduce.patterns(gpa, bytes, list.len, i.pat_h, i.pat_w, @intCast(bytesPerPixel(i.pixel)), bin, self.ahead_red.items) catch return;
         self.ahead_bin = bin;
         self.ahead_reduced = true;
@@ -1274,7 +1290,7 @@ pub const Engine = struct {
         }
         const hw = try self.patternShape(lv);
         const bpp = bytesPerPixel(i.pixel);
-        try self.red_host.resize(self.gpa, cells.len * @as(usize, hw[0]) * hw[1]);
+        try hold(f32, self.gpa, &self.red_host, cells.len * @as(usize, hw[0]) * hw[1]);
         try reduce.patterns(self.gpa, bytes[0 .. cells.len * i.pat_h * i.pat_w * bpp], cells.len, i.pat_h, i.pat_w, @intCast(bpp), bin, self.red_host.items);
     }
 
@@ -1283,6 +1299,28 @@ pub const Engine = struct {
     /// Bytes of one copy of a window's patterns on the device at most: a batch whose window
     /// would take more is averaged in parts.
     const nlpar_bytes: u64 = 256 << 20;
+
+    /// Bytes of a window's patterns as stored on the host at most, likewise: reduced levels
+    /// leave the device's copy small while the host still holds every stored pixel. (Several
+    /// such buffers are held at once, and wasm has 4 GiB for them all; its allocator takes a
+    /// power of two for each, header and all: hence a little under one.)
+    const nlpar_host_bytes: u64 = if (gpu_mod.is_web) (256 << 20) - 4096 else 1 << 30;
+
+    /// The most patterns a window may have, averaging at levels of up to `px_max` pixels.
+    fn nlparMost(self: *const Engine, px_max: u64) !usize {
+        return @intCast(@max(1, @min(nlpar_bytes / (px_max * 4), nlpar_host_bytes / try self.patternBytes())));
+    }
+
+    /// The window of as many of the first `guess` cells as `most` patterns allow (one at least).
+    fn nlparPart(self: *Engine, cells: []const u64, guess: usize, most: usize) !nlpar_mod.Window {
+        var m = @min(cells.len, guess);
+        var win = try self.nlparWindow(cells[0..m]);
+        while (m > 1 and self.nl_cells.items.len > most) {
+            m = (m + 1) / 2;
+            win = try self.nlparWindow(cells[0..m]);
+        }
+        return win;
+    }
 
     /// The window averaging `wanted` needs: the wanted cells, then ring after ring of the
     /// map's cells around them, as far out as the passes reach, with every cell's neighbours.
@@ -1811,7 +1849,7 @@ pub const Engine = struct {
             self.g.ensure(&self.pats[k], n * px * 4);
             px_max = @max(px_max, px);
         }
-        const max_win: usize = @intCast(@max(1, nlpar_bytes / (px_max * 4)));
+        const most = try self.nlparMost(px_max);
         var t0: u32 = 0;
         // How many cells to try at once: all of them first, and from then on twice what the
         // last part held. (Trying all that remain every time builds their whole window again
@@ -1820,12 +1858,8 @@ pub const Engine = struct {
         var guess: u32 = n;
         while (t0 < n) {
             // as many of the cells at once as their window allows
-            var m: u32 = @min(n - t0, guess);
-            var win = try self.nlparWindow(cells[t0..][0..m]);
-            while (m > 1 and self.nl_cells.items.len > max_win) {
-                m = (m + 1) / 2;
-                win = try self.nlparWindow(cells[t0..][0..m]);
-            }
+            const win = try self.nlparPart(cells[t0..], guess, most);
+            const m = win.counts[0];
             guess = m *| 2;
             const bytes = try self.readCells(self.nl_cells.items, true);
             var reported = false;
