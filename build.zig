@@ -6,13 +6,14 @@ const std = @import("std");
 //   zig build probe                    run the native GPU probe
 //   zig build test                     host-side unit tests (math, file readers; no GPU)
 // The native library loads wgpu-native at run time (no link-time dependency), so only the
-// WebGPU header is needed to build. -Dwgpu=<dir> points at an unpacked wgpu-native release.
+// WebGPU header is needed to build. -Dwgpu=<dir> points at an unpacked wgpu-native release
+// (by default the one scripts/fetch_deps.py fetches for this machine).
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const wasm_optimize = b.option(std.builtin.OptimizeMode, "wasm-optimize", "optimization of zebsdsolve.wasm (default ReleaseSmall)") orelse .ReleaseSmall;
     const wgpu_dir = b.option([]const u8, "wgpu", "unpacked wgpu-native release (include/webgpu)") orelse
-        ".deps/wgpu-native/win_amd64";
+        b.pathJoin(&.{ ".deps/wgpu-native", hostWgpu(b.graph.host.result) });
 
     const shaders = b.createModule(.{ .root_source_file = b.path("shaders/shaders.zig") });
 
@@ -79,4 +80,15 @@ pub fn build(b: *std.Build) void {
     wasm.rdynamic = true;
     const install_wasm = b.addInstallArtifact(wasm, .{ .dest_dir = .{ .override = .{ .custom = "web" } } });
     b.step("wasm", "build zig-out/web/zebsdsolve.wasm").dependOn(&install_wasm.step);
+}
+
+/// The wheel platform tag of this machine, under which scripts/fetch_deps.py unpacks its
+/// wgpu-native release (host_wheel_tag there).
+fn hostWgpu(t: std.Target) []const u8 {
+    const arm = t.cpu.arch == .aarch64;
+    return switch (t.os.tag) {
+        .windows => if (arm) "win_arm64" else "win_amd64",
+        .macos => if (arm) "macosx_11_0_arm64" else "macosx_11_0_x86_64",
+        else => if (arm) "manylinux_2_28_aarch64" else "manylinux_2_28_x86_64",
+    };
 }
