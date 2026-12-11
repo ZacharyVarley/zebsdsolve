@@ -295,6 +295,11 @@ fn loadEbsdsimBy(gpa: Allocator, f: *File, by_grid: bool) !Master {
     // values per direction: energy 0 and site 0 are the integrated slices of format 2; the
     // legacy array is (direction, site)
     const n_k = kij_a.shape[0];
+    const n_ops = ops_a.shape[0];
+    const n_nrm = if (nrm_a.rank == 2) nrm_a.shape[0] else 0;
+    // (the arrays' shapes against each other: a file whose arrays disagree is refused rather
+    // than read past their ends)
+    if (kij_a.count() != 3 * n_k or ops_a.count() != 9 * n_ops or nrm_a.rank == 2 and nrm_a.count() != 3 * n_nrm) return error.NotAMasterPattern;
     const vals = try gpa.alloc(f64, n_k);
     defer gpa.free(vals);
     if (fs.rank == 3) {
@@ -302,6 +307,7 @@ fn loadEbsdsimBy(gpa: Allocator, f: *File, by_grid: bool) !Master {
         for (0..n_k) |i| vals[i] = fs.at(i);
     } else {
         const n_sites = if (fs.rank == 2) fs.shape[1] else 1;
+        if (fs.count() != n_k * n_sites) return error.NotAMasterPattern;
         for (0..n_k) |i| {
             var s: f64 = 0;
             for (0..n_sites) |j| s += fs.at(i * n_sites + j);
@@ -316,13 +322,11 @@ fn loadEbsdsimBy(gpa: Allocator, f: *File, by_grid: bool) !Master {
         hw = @max(hw, @as(usize, @intCast(@max(@abs(kij[i][0]), @abs(kij[i][1])))));
     }
     if (metaNumber(meta, "halfw")) |h| hw = @intFromFloat(h);
-    const n_ops = ops_a.shape[0];
     const ops = try gpa.alloc(rot.Mat3, n_ops);
     defer gpa.free(ops);
     for (0..n_ops) |g| for (0..9) |e| {
         ops[g][e] = ops_a.at(g * 9 + e);
     };
-    const n_nrm = if (nrm_a.rank == 2) nrm_a.shape[0] else 0;
     const normals = try gpa.alloc(rot.Vec3, n_nrm);
     defer gpa.free(normals);
     for (0..n_nrm) |i| normals[i] = .{ nrm_a.at(i * 3), nrm_a.at(i * 3 + 1), nrm_a.at(i * 3 + 2) };
@@ -769,6 +773,33 @@ test "a master's grid symmetries copy what the lookup gives" {
         var worst: f32 = 0;
         for (a.raw, b.raw) |x, y| worst = @max(worst, @abs(x - y));
         try std.testing.expect(worst < 1e-5);
+    }
+}
+
+test "a master whose arrays disagree in shape is refused" {
+    // two directions, but their indices two to a row, or the sector's values one short
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const eye: [9]f32 = .{ 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    const vals: [2]f32 = .{ 1, 2 };
+    const kij: [6]i32 = .{ 0, 0, 1, 1, 0, 1 };
+    for ([_][2]usize{ .{ 2, 2 }, .{ 1, 3 } }) |bad| {
+        var w = @import("io/npz_write.zig").Writer.init(gpa);
+        defer w.deinit();
+        try w.addSlice("fundamental_sector", f32, &.{bad[0]}, vals[0..bad[0]]);
+        try w.addSlice("fundamental_kij", i32, &.{ 2, bad[1] }, kij[0 .. 2 * bad[1]]);
+        try w.addSlice("pg_operators", f32, &.{ 1, 3, 3 }, &eye);
+        try w.addSlice("fs_normals", f32, &.{ 0, 3 }, &.{});
+        const bytes = try w.finish();
+        defer gpa.free(bytes);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "bad.npz", .data = bytes });
+        const path = try tmp.dir.realPathFileAlloc(testing.io, "bad.npz", gpa);
+        defer gpa.free(path);
+        var f = try File.open(gpa, path);
+        defer f.close();
+        try testing.expectError(error.NotAMasterPattern, loadEbsdsimBy(gpa, &f, true));
     }
 }
 
