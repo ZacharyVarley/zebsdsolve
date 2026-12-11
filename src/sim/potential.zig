@@ -13,6 +13,7 @@
 const std = @import("std");
 const crystal = @import("crystal.zig");
 const scatter = @import("scatter.zig");
+const rot = @import("../rot.zig");
 
 const PI = std.math.pi;
 
@@ -174,22 +175,13 @@ fn metricDot(h: [3]i32, m: [9]f64) f64 {
     return s;
 }
 
-/// The largest index along each axis whose spacing is still above d_min.
+/// The largest index along each axis that a reflection with a spacing above d_min can have
+/// (99 at most): h is g · a, so |h| ≤ |g| |a| < a / d_min, and k and l likewise by b and c.
+/// (The spacing of (n00) alone is not enough in an oblique cell: GaN's (6 −3 0) is as far out
+/// as (3 3 0).)
 fn limits(cell: *const crystal.Cell, dmin: f64) [3]i32 {
     var out: [3]i32 = undefined;
-    for (0..3) |axis| {
-        out[axis] = 99;
-        var n: i32 = 1;
-        while (n < 100) : (n += 1) {
-            var h: [3]i32 = .{ 0, 0, 0 };
-            h[axis] = n;
-            const len = @sqrt(@max(metricDot(h, cell.reciprocal), 0));
-            if (len > 0 and 1 / len < dmin) {
-                out[axis] = n - 1;
-                break;
-            }
-        }
-    }
+    for (0..3) |axis| out[axis] = @intFromFloat(@min(99, @floor(@sqrt(cell.direct[axis * 4]) / dmin)));
     return out;
 }
 
@@ -340,36 +332,87 @@ pub const Voltage = struct {
     }
 };
 
-test "the potential's tables are ebsdsim's (nickel, GaN at 18 kV)" {
+/// Cells for the tests: a cubic one and three oblique ones (hexagonal, monoclinic with
+/// β 120°, triclinic).
+const test_cells = [_]struct { sg: u32, cell: [6]f64, sites: []const crystal.Site }{
+    .{ .sg = 225, .cell = .{ 3.47514587, 3.47514587, 3.47514587, 90, 90, 90 }, .sites = &.{.{ .z = 28, .xyz = .{ 0, 0, 0 }, .b_iso = 0.5 }} },
+    .{ .sg = 186, .cell = .{ 3.1889304, 3.1889304, 5.19235725, 90, 90, 120 }, .sites = &.{ .{ .z = 31, .xyz = .{ 1.0 / 3.0, 2.0 / 3.0, 0.99908371 }, .b_iso = 0.5 }, .{ .z = 7, .xyz = .{ 1.0 / 3.0, 2.0 / 3.0, 0.37591629 }, .b_iso = 0.5 } } },
+    .{ .sg = 4, .cell = .{ 5, 4, 6, 90, 120, 90 }, .sites = &.{ .{ .z = 26, .xyz = .{ 0.11, 0.2, 0.31 }, .b_iso = 0.5 }, .{ .z = 8, .xyz = .{ 0.33, 0.14, 0.72 }, .b_iso = 0.5 } } },
+    .{ .sg = 2, .cell = .{ 4.1, 5.3, 6.2, 80, 100, 110 }, .sites = &.{.{ .z = 14, .xyz = .{ 0.21, 0.37, 0.12 }, .b_iso = 0.5 }} },
+};
+
+test "the reflections are every lattice point with a spacing above d_min, in oblique cells too" {
+    // against every allowed point of a box larger than any of them reaches
     const gpa = std.testing.allocator;
-    const Case = struct { sg: u32, cell: [6]f64, sites: []const crystal.Site, n_g: usize, size: u32, offset: i32, mlambda: f64, diag_imag: f64, sum_u: f64, sum_coupling: f64, dbdiff: u32, sum_sgh: f64 };
-    const cases = [_]Case{
-        .{ .sg = 225, .cell = .{ 3.47514587, 3.47514587, 3.47514587, 90, 90, 90 }, .sites = &.{.{ .z = 28, .xyz = .{ 0, 0, 0 }, .b_iso = 0.5 }}, .n_g = 339, .size = 15625, .offset = 7812, .mlambda = 0.009054187146837835, .diag_imag = 2.3247171472223673, .sum_u = 1859.679443359375, .sum_coupling = 27.286223843693733, .dbdiff = 0, .sum_sgh = 3316172.0696716327 },
-        .{ .sg = 186, .cell = .{ 3.1889304, 3.1889304, 5.19235725, 90, 90, 119.99999999999999 }, .sites = &.{ .{ .z = 31, .xyz = .{ 0.33333333, 0.66666667, 0.99908371 }, .b_iso = 0.5 }, .{ .z = 7, .xyz = .{ 0.33333333, 0.66666667, 0.37591629 }, .b_iso = 0.5 } }, .n_g = 1453, .size = 18081, .offset = 9040, .mlambda = 0.00905681365413938, .diag_imag = 1.6762032845675037, .sum_u = 2607.8642578125, .sum_coupling = 77.61540647223592, .dbdiff = 54, .sum_sgh = 5975175.969242225 },
-    };
-    for (cases) |c| {
+    const dmin = 0.05;
+    const wide = 40;
+    for (test_cells) |c| {
+        var cell = try crystal.Cell.init(gpa, c.sg, c.cell, c.sites);
+        defer cell.deinit();
+        var geo = try Geometry.init(gpa, &cell, dmin);
+        defer geo.deinit();
+        try std.testing.expectEqual([3]i32{ 0, 0, 0 }, geo.hkl[0]);
+        var have: std.AutoHashMap([3]i32, void) = .init(gpa);
+        defer have.deinit();
+        for (geo.hkl) |g| try have.put(g, {});
+        try std.testing.expectEqual(geo.hkl.len, have.count());
+        var n: usize = 1;
+        var h: i32 = -wide;
+        while (h <= wide) : (h += 1) {
+            var k: i32 = -wide;
+            while (k <= wide) : (k += 1) {
+                var l: i32 = -wide;
+                while (l <= wide) : (l += 1) {
+                    if (h == 0 and k == 0 and l == 0) continue;
+                    if (!crystal.allowed(cell.centring, h, k, l)) continue;
+                    const g2 = metricDot(.{ h, k, l }, cell.reciprocal);
+                    if (!(g2 > 0) or 1 / @sqrt(g2) <= dmin) continue;
+                    try std.testing.expect(@max(@abs(h), @abs(k), @abs(l)) < wide);
+                    try std.testing.expect(have.contains(.{ h, k, l }));
+                    n += 1;
+                }
+            }
+        }
+        try std.testing.expectEqual(n, geo.hkl.len);
+    }
+}
+
+test "a reflection's equivalents by the point group are reflections too, with the same |U|" {
+    const gpa = std.testing.allocator;
+    for (test_cells) |c| {
         var cell = try crystal.Cell.init(gpa, c.sg, c.cell, c.sites);
         defer cell.deinit();
         var geo = try Geometry.init(gpa, &cell, 0.05);
         defer geo.deinit();
-        var v = try Voltage.init(gpa, &geo, 18);
+        var v = try Voltage.init(gpa, &geo, 20);
         defer v.deinit();
-        try std.testing.expectEqual(c.n_g, geo.hkl.len);
-        try std.testing.expectEqual(c.size, geo.table_size);
-        try std.testing.expectEqual(c.offset, geo.offset);
-        try std.testing.expectApproxEqRel(c.mlambda, v.mlambda, 1e-12);
-        try std.testing.expectApproxEqRel(c.diag_imag, v.diag_imag, 1e-9);
-        var su: f64 = 0;
-        for (v.table) |x| su += @abs(x);
-        try std.testing.expectApproxEqRel(c.sum_u, su, 1e-6);
-        var sc: f64 = 0;
-        for (v.coupling) |x| sc += x;
-        try std.testing.expectApproxEqRel(c.sum_coupling, sc, 1e-6);
-        var nd: u32 = 0;
-        for (v.dbdiff) |x| nd += x;
-        try std.testing.expectEqual(c.dbdiff, nd);
-        var ss: f64 = 0;
-        for (geo.sgh) |x| ss += @abs(x);
-        try std.testing.expectApproxEqRel(c.sum_sgh, ss, 1e-6);
+        var have: std.AutoHashMap([3]i32, void) = .init(gpa);
+        defer have.deinit();
+        for (geo.hkl) |g| try have.put(g, {});
+        const mag = struct {
+            fn of(volt: *const Voltage, gm: *const Geometry, g: [3]i32) f64 {
+                const at: usize = @intCast(gm.hash(g) + gm.offset);
+                return std.math.hypot(@as(f64, volt.table[2 * at]), @as(f64, volt.table[2 * at + 1]));
+            }
+        }.of;
+        var top: f64 = 0;
+        for (geo.hkl[1..]) |g| top = @max(top, mag(&v, &geo, g));
+        // an operator R takes Cartesian vectors; the indices (h = g · a, and so on) it takes by
+        // Dᵀ R D⁻ᵀ, D the direct structure matrix
+        const Dt = rot.transpose(cell.dsm);
+        const Dit = rot.transpose(rot.inverse(cell.dsm));
+        for (geo.hkl[1..]) |g| {
+            const u = mag(&v, &geo, g);
+            for (cell.pg_ops) |R| {
+                const e = rot.matVec(rot.matMul(Dt, rot.matMul(R, Dit)), .{ @floatFromInt(g[0]), @floatFromInt(g[1]), @floatFromInt(g[2]) });
+                var eq: [3]i32 = undefined;
+                for (0..3) |i| {
+                    try std.testing.expectApproxEqAbs(@round(e[i]), e[i], 1e-9);
+                    eq[i] = @intFromFloat(@round(e[i]));
+                }
+                try std.testing.expect(have.contains(eq));
+                try std.testing.expectApproxEqAbs(u, mag(&v, &geo, eq), 1e-5 * top);
+            }
+        }
     }
 }
