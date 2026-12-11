@@ -222,7 +222,7 @@ fn parseNpy(raw: []u8) !Array {
 
 test "read the nickel master like numpy" {
     const gpa = std.testing.allocator;
-    var f = File.open(gpa, "testdata/nickel/Ni_master_20kV.npz") catch return; // run from the repo root
+    var f = File.open(gpa, "testdata/nickel/Ni_master_20kV.npz") catch return error.SkipZigTest; // run from the repo root
     defer f.close();
     var z = try Npz.open(gpa, &f);
     defer z.deinit();

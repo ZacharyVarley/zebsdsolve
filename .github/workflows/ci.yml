@@ -1,9 +1,9 @@
 name: ci
 
 # Light checks on every push and pull request that touches code. Linux (no GPU): the native
-# library, the wasm and the site build, the app's JS parses, and the Linux wheel installs, loads
-# its libraries and serves the web app. macOS M1 (Metal): the Python API end to end on a GPU, and
-# the built web app end to end in headless Chrome (WebGPU).
+# library, the wasm, the host-side unit tests and the site build, the app's JS parses, and the
+# Linux wheel installs, loads its libraries and serves the web app. macOS M1 (Metal): the Python
+# API end to end on a GPU, and the built web app end to end in headless Chrome (WebGPU).
 
 on:
   push:
@@ -56,6 +56,9 @@ jobs:
 
       - name: Wasm
         run: $ZIG build wasm -Dwgpu=$WGPU
+
+      - name: Host unit tests
+        run: $ZIG build test -Dwgpu=$WGPU
 
       - name: App JS parses
         run: |

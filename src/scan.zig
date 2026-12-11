@@ -1093,7 +1093,7 @@ fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
 test "the nickel scan opens with its metadata" {
     const gpa = std.testing.allocator;
     const s = Scan.open(gpa, &.{"testdata/nickel/patterns_v2.h5"}, .{}) catch |e| switch (e) {
-        error.FileNotFound => return, // run from the repo root
+        error.FileNotFound => return error.SkipZigTest, // run from the repo root
         else => return e,
     };
     defer s.close();

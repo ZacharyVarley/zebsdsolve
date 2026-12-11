@@ -325,7 +325,7 @@ const web = struct {
 test "block cache serves small and large reads" {
     if (is_web) return;
     const gpa = std.testing.allocator;
-    var f = File.open(gpa, "testdata/nickel/patterns_v2.h5") catch return; // run from the repo root
+    var f = File.open(gpa, "testdata/nickel/patterns_v2.h5") catch return error.SkipZigTest; // run from the repo root
     defer f.close();
     var sig: [8]u8 = undefined;
     try f.read(0, &sig);
