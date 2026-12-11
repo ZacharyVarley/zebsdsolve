@@ -6,6 +6,10 @@ notes.
 
 ## Unreleased
 
+### Changed
+
+- **The simulator's tests need nothing outside the repository.** Those that held the scattering factors, the energy model's bins and the sectors' sizes to ebsdsim's numbers are replaced by checks against what each rests on. The elastic scattering factors are Doyle and Turner's relativistic Hartree–Fock table, which Weickenmeier and Kohl fitted (Acta Cryst. A24 (1968) 390): fourteen atoms, He to U, to sin θ / λ = 2 Å⁻¹, within 3 % and 0.5 % on average. Each energy bin's depth is the free flight from an electron's last elastic event, β = 0.982 / λ_el with the screened Rutherford path the Monte Carlo used (1.8 % on average); electrons lose less in heavier crystals, at steeper tilts and from slower beams; and wider bins keep the network's electrons and depths. Every point group's sector holds an equivalent of every direction and is 1/|G| of the sphere. The scattering factor's comments gave its lengths in nm; they are Å.
+
 ### Fixed
 
 - **A simulated master of an oblique cell has every reflection down to `sim_dmin_nm`.** The reflections were counted in a box that reached along h only as far as (h00) stays above d_min (and k, l likewise), as ebsdsim counts them; in a hexagonal or monoclinic cell that left out reflections inside d_min, and some of a reflection's symmetry equivalents but not others. GaN at 0.05 nm lost 68 of 1520, (6 −3 0) among them while (3 3 0) was kept. The box now reaches a / d_min (b, c likewise), which holds them all. GaN's master moves by a correlation of 0.9986 (half-width 300), a monoclinic cell with β 120° by 0.9990; cubic, tetragonal and orthorhombic cells are unchanged, and a simulation takes about 5 % longer. The test that held the potential's tables to ebsdsim's numbers is replaced by two that need nothing outside: the reflections are those a far larger box finds, and every reflection's equivalents are reflections with the same |U|. Found in #30 (by [Tijmenvermeij](https://github.com/Tijmenvermeij)).

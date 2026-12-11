@@ -1,7 +1,6 @@
 //! Atomic scattering factors for electrons: Weickenmeier and Kohl (Acta Cryst. A47 (1991) 590),
 //! the elastic part with its Debye–Waller factor and the absorptive part from core losses and
-//! thermal diffuse scattering; g in nm⁻¹ (2π |g| as WK write it), the thermal displacement in
-//! nm.
+//! thermal diffuse scattering; lengths in Å, g in Å⁻¹ (2π / d, as WK write it: 4π sin θ / λ).
 const std = @import("std");
 const tables = @import("tables.zig");
 
@@ -86,10 +85,10 @@ fn rih1(x1: f64, x2: f64, x3: f64) f64 {
 const wk_i = [_]usize{ 0, 0, 0, 0, 1, 1, 1, 2, 2, 3 };
 const wk_j = [_]usize{ 0, 1, 2, 3, 1, 2, 3, 2, 3, 3 };
 
-/// The scattering factor of element `z` at |g| = `g` (WK's g: 2π over the spacing, nm⁻¹), its
-/// thermal displacement `sigma` (nm) and the beam at `voltage_kv`: the elastic part with the
-/// Debye–Waller factor and the relativistic correction, and the absorptive part (core losses
-/// and phonons, never negative).
+/// The scattering factor (Å) of element `z` at |g| = `g` (WK's g: 2π over the spacing, Å⁻¹), its
+/// thermal displacement `sigma` (the root mean square along one axis, Å) and the beam at
+/// `voltage_kv`: the elastic part with the Debye–Waller factor and the relativistic correction,
+/// and the absorptive part (core losses and phonons, never negative).
 pub fn factor(g: f64, z: u32, sigma: f64, voltage_kv: f64) [2]f64 {
     const a = tables.wk_a[z - 1];
     const b = tables.wk_b[z - 1];
@@ -167,19 +166,48 @@ pub fn factor(g: f64, z: u32, sigma: f64, voltage_kv: f64) [2]f64 {
     return .{ f_real * dwf * gamma, @max(0, (f_core * dwf + f_phon) * gamma * gamma / (4 * PI * k0)) };
 }
 
-test "the scattering factors are ebsdsim's" {
-    // from ebsdsim's physics/scattering.py
-    const cases = [_]struct { g: f64, z: u32, s: f64, v: f64, re: f64, im: f64 }{
-        .{ .g = 0.0, .z = 28, .s = 0.00796, .v = 20.0, .re = 6.766123029344032, .im = 0.40423176426521557 },
-        .{ .g = 3.7, .z = 28, .s = 0.00796, .v = 20.0, .re = 2.5805685330308443, .im = 0.07195005111820506 },
-        .{ .g = 25.0, .z = 28, .s = 0.00796, .v = 15.0, .re = 0.14889241502800507, .im = 0.01068648757754058 },
-        .{ .g = 12.0, .z = 31, .s = 0.0075, .v = 20.0, .re = 0.6247717620928248, .im = 0.017820247790479245 },
-        .{ .g = 60.0, .z = 7, .s = 0.009, .v = 20.0, .re = 0.006603197885345145, .im = 0.0003420421639297825 },
-        .{ .g = 8.0, .z = 79, .s = 0.006, .v = 30.0, .re = 2.399160189585665, .im = 0.07919951746738287 },
+test "the elastic factors are the Hartree–Fock table's they were fitted to" {
+    // Doyle and Turner, Acta Cryst. A24 (1968) 390, Table 2: the kinematic electron scattering
+    // factors of neutral atoms from relativistic Hartree–Fock fields, Å, for an electron at rest
+    // (times m / m₀ for one of velocity v). Weickenmeier fitted the coefficients to this table
+    // ("more precise fit to doyle turner table", his code's note of 1993). Fourteen of the 50
+    // atoms it gives, He to U, at every s = sin θ / λ it gives up to 2 Å⁻¹ (d of 0.25 Å, past
+    // any coupling at the d_min a simulation takes); x marks an entry the copy read here
+    // misprints (N at s 0.10, Cu at 0.25, Ga at 0.40).
+    const x = std.math.nan(f64);
+    const s_tab = [_]f64{ 0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0 };
+    const rows = [_]struct { z: u32, f: [s_tab.len]f64 }{
+        .{ .z = 2, .f = .{ 0.418, 0.41, 0.39, 0.359, 0.323, 0.296, 0.25, 0.217, 0.189, 0.164, 0.143, 0.11, 0.086, 0.068, 0.055, 0.046, 0.032, 0.024, 0.019, 0.015, 0.012 } },
+        .{ .z = 6, .f = .{ 2.509, 2.406, 2.138, 1.796, 1.463, 1.168, 0.932, 0.748, 0.606, 0.497, 0.413, 0.297, 0.223, 0.175, 0.141, 0.117, 0.085, 0.064, 0.051, 0.041, 0.034 } },
+        .{ .z = 7, .f = .{ 2.211, 2.144, x, 1.718, 1.458, 1.216, 1.006, 0.831, 0.689, 0.575, 0.484, 0.353, 0.266, 0.208, 0.167, 0.137, 0.098, 0.074, 0.058, 0.047, 0.039 } },
+        .{ .z = 8, .f = .{ 1.983, 1.937, 1.808, 1.625, 1.422, 1.222, 1.04, 0.881, 0.747, 0.635, 0.542, 0.403, 0.307, 0.241, 0.193, 0.159, 0.113, 0.085, 0.066, 0.053, 0.044 } },
+        .{ .z = 13, .f = .{ 5.889, 5.371, 4.237, 3.128, 2.299, 1.737, 1.363, 1.111, 0.932, 0.801, 0.7, 0.551, 0.445, 0.366, 0.304, 0.255, 0.185, 0.139, 0.109, 0.087, 0.07 } },
+        .{ .z = 14, .f = .{ 5.828, 5.421, 4.467, 3.437, 2.589, 1.969, 1.534, 1.231, 1.017, 0.861, 0.743, 0.578, 0.465, 0.383, 0.32, 0.27, 0.198, 0.15, 0.117, 0.093, 0.076 } },
+        .{ .z = 22, .f = .{ 8.776, 7.937, 6.199, 4.643, 3.564, 2.844, 2.341, 1.964, 1.668, 1.428, 1.23, 0.93, 0.721, 0.573, 0.467, 0.389, 0.285, 0.219, 0.175, 0.143, 0.117 } },
+        .{ .z = 26, .f = .{ 7.165, 6.669, 5.558, 4.436, 3.562, 2.928, 2.461, 2.104, 1.818, 1.584, 1.388, 1.08, 0.854, 0.686, 0.561, 0.466, 0.336, 0.255, 0.202, 0.165, 0.136 } },
+        .{ .z = 28, .f = .{ 6.569, 6.169, 5.249, 4.283, 3.5, 2.914, 2.474, 2.133, 1.858, 1.631, 1.44, 1.136, 0.909, 0.737, 0.605, 0.504, 0.364, 0.275, 0.217, 0.176, 0.146 } },
+        .{ .z = 29, .f = .{ 5.6, 5.287, 4.585, 3.862, 3.267, x, 2.428, 2.123, 1.868, 1.651, 1.464, 1.163, 0.935, 0.761, 0.626, 0.523, 0.378, 0.285, 0.224, 0.182, 0.15 } },
+        .{ .z = 31, .f = .{ 7.108, 6.629, 5.564, 4.486, 3.629, 2.997, 2.531, 2.179, x, 1.679, 1.492, 1.197, 0.973, 0.8, 0.665, 0.558, 0.405, 0.306, 0.24, 0.194, 0.16 } },
+        .{ .z = 42, .f = .{ 10.26, 9.548, 8.004, 6.481, 5.269, 4.341, 3.622, 3.054, 2.6, 2.233, 1.934, 1.49, 1.185, 0.971, 0.814, 0.695, 0.525, 0.408, 0.325, 0.263, 0.216 } },
+        .{ .z = 79, .f = .{ 10.573, 10.195, 9.251, 8.106, 7.003, 6.035, 5.214, 4.526, 3.952, 3.472, 3.07, 2.446, 1.995, 1.661, 1.407, 1.208, 0.918, 0.717, 0.572, 0.465, 0.384 } },
+        .{ .z = 92, .f = .{ 19.119, 17.436, 14.052, 11.069, 8.928, 7.387, 6.221, 5.307, 4.576, 3.985, 3.503, 2.775, 2.257, 1.875, 1.582, 1.353, 1.024, 0.803, 0.649, 0.534, 0.443 } },
     };
-    for (cases) |c| {
-        const f = factor(c.g, c.z, c.s, c.v);
-        try std.testing.expectApproxEqRel(c.re, f[0], 1e-12);
-        try std.testing.expectApproxEqRel(c.im, f[1], 1e-10);
-    }
+    // at 20 kV and a displacement of 0.08 Å (B 0.5 Å²): the table's value times m / m₀ and the
+    // Debye–Waller factor exp(−B s²)
+    const kv: f64 = 20;
+    const sigma: f64 = 0.08;
+    const gamma = 1 + kv / 511;
+    var sum: f64 = 0;
+    var n: f64 = 0;
+    for (rows) |r| for (s_tab, r.f) |s, t| {
+        if (std.math.isNan(t)) continue;
+        const k = gamma * @exp(-8 * PI * PI * sigma * sigma * s * s);
+        const got = factor(4 * PI * s, r.z, sigma, kv)[0];
+        // within 3 % and the table's last digits
+        try std.testing.expect(@abs(got - t * k) <= (0.03 * t + 0.002) * k);
+        sum += @abs(got / (t * k) - 1);
+        n += 1;
+    };
+    // and within 1 % on average (it is 0.5 %)
+    try std.testing.expect(sum / n < 0.01);
 }

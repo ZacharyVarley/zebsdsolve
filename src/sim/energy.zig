@@ -300,23 +300,99 @@ pub fn describe(gpa: std.mem.Allocator, density: f64, average_z: f64, average_a:
     return out.toOwnedSlice();
 }
 
-test "the surrogate's bins are ebsdsim's (nickel, 70°, 20 kV)" {
+/// For the tests: pure elements (density g/cm³, Z, atomic weight), lightest first.
+const test_elements = [_][3]f64{ .{ 3.51, 6, 12.011 }, .{ 2.70, 13, 26.982 }, .{ 2.329, 14, 28.086 }, .{ 4.506, 22, 47.867 }, .{ 7.874, 26, 55.845 }, .{ 8.908, 28, 58.693 }, .{ 10.22, 42, 95.95 }, .{ 19.32, 79, 196.97 } };
+
+/// The elastic mean free path (nm) of an electron of `e` keV in a pure element, screened
+/// Rutherford as the Monte Carlo the network was trained on has it (Joy): screening
+/// α = 3.4e-3 Z^(2/3) / E, σ = 5.21e-21 Z² / E² · 4π / (α (1 + α)) · ((E + 511) / (E + 1024))²
+/// cm², λ = A / (N_A ρ σ).
+fn freePath(e: f64, density: f64, z: f64, a: f64) f64 {
+    const alpha = 3.4e-3 * std.math.pow(f64, z, 2.0 / 3.0) / e;
+    const rel = (511 + e) / (1024 + e);
+    const sigma = 5.21 * 602.2 * z * z / (e * e) * (4 * std.math.pi / (alpha * (1 + alpha))) * rel * rel;
+    return a * 1e7 / (density * sigma);
+}
+
+test "a bin's electrons leave from their last free flight's depth" {
+    // The path from an electron's last elastic event to the surface is a free flight, so the
+    // depth it leaves from falls as exp(−z / λ) with λ its elastic mean free path; on the Monte
+    // Carlo corpus the network learned, β λ is 0.98 (median over 14,500 bins, flat in tilt and
+    // Z). So for every bin but the first (whose electrons it puts 5–25 % shallower) down to half
+    // the beam's energy (below which β λ falls), at 10, 20 and 30 kV and tilts of 40° and 70°.
     const gpa = std.testing.allocator;
-    // ebsdsim's infer_direct_exp_from_cell_rebinned: the first three bins' weights, β and
-    // amplitudes at its native 1 keV, and rebinned to 0.5 and 2 keV
-    const cases = [_]struct { bw: f64, w: [3]f64, beta: [3]f64, amp: [3]f64 }{
-        .{ .bw = 1, .w = .{ 0.2976759003197413, 0.20341057079741232, 0.12474137550629837 }, .beta = .{ 0.22134371724322074, 0.21021261259221086, 0.21760903320188368 }, .amp = .{ 0.06846628721755274, 0.044432238225440464, 0.028206769573402426 } },
-        .{ .bw = 0.5, .w = .{ 0.14488990087481135, 0.1527859994449298, 0.11576205439589048 }, .beta = .{ 0.2355990175506921, 0.20782514187640738, 0.20903567087320848 }, .amp = .{ 0.03547133166083654, 0.032994955556777436, 0.025145051570348256 } },
-        .{ .bw = 2, .w = .{ 0.5010864711171535, 0.21159086060465557, 0.1137395869552417 }, .beta = .{ 0.21682516709035043, 0.2225830784554002, 0.2508634371128986 }, .amp = .{ 0.11289852544296748, 0.048938984374766646, 0.029649332309586374 } },
-    };
-    for (cases) |c| {
-        const b = try bins(gpa, 9.289219823834271, 28.0, 58.6934, 70, 20, c.bw);
+    var off: f64 = 0;
+    var w: f64 = 0;
+    for ([_]f64{ 40, 70 }) |tilt| for ([_]f64{ 10, 20, 30 }) |kv| for (test_elements) |m| {
+        const b = try bins(gpa, m[0], m[1], m[2], tilt, kv, 1);
         defer gpa.free(b);
-        for (0..3) |i| {
-            try std.testing.expectApproxEqAbs(20 - @as(f64, @floatFromInt(i)) * c.bw, b[i].voltage_kv, 1e-12);
-            try std.testing.expectApproxEqRel(c.w[i], b[i].weight, 1e-6);
-            try std.testing.expectApproxEqRel(c.beta[i], b[i].beta, 1e-6);
-            try std.testing.expectApproxEqRel(c.amp[i], b[i].amplitude, 1e-6);
+        for (b) |x| {
+            const e = x.voltage_kv - 0.5;
+            if (x.voltage_kv == kv or e < kv / 2 or x.weight < 0.01) continue;
+            const r = @abs(x.beta * freePath(e, m[0], m[1], m[2]) / 0.982 - 1);
+            try std.testing.expect(r < 0.08);
+            off += x.weight * r;
+            w += x.weight;
+        }
+    };
+    // and within 2.5 % on average over their electrons (1.8 %)
+    try std.testing.expect(off / w < 0.025);
+}
+
+test "electrons lose less in heavier crystals, at steeper tilts and from slower beams" {
+    const loss = struct {
+        fn of(m: [3]f64, tilt: f64, kv: f64) !f64 {
+            const b = try bins(std.testing.allocator, m[0], m[1], m[2], tilt, kv, 1);
+            defer std.testing.allocator.free(b);
+            var sum: f64 = 0;
+            var w: f64 = 0;
+            for (b, 0..) |x, i| {
+                // the bins from no loss down, their weights adding to 1
+                try std.testing.expectApproxEqAbs(kv - @as(f64, @floatFromInt(i)), x.voltage_kv, 1e-12);
+                try std.testing.expect(x.weight >= 0 and x.amplitude > 0 and x.beta > 0);
+                sum += x.weight * (kv - x.voltage_kv + 0.5);
+                w += x.weight;
+            }
+            try std.testing.expectApproxEqAbs(@as(f64, 1), w, 1e-9);
+            return sum;
+        }
+    };
+    for ([_]f64{ 40, 70 }) |tilt| for ([_]f64{ 10, 20, 30 }) |kv| {
+        var last: f64 = std.math.inf(f64);
+        for (test_elements) |m| {
+            const l = try loss.of(m, tilt, kv);
+            try std.testing.expect(l < last);
+            last = l;
+            if (tilt == 70) try std.testing.expect(l < try loss.of(m, 40, kv));
+            if (kv > 10) try std.testing.expect(l > try loss.of(m, tilt, kv - 10));
+        }
+    };
+}
+
+test "bins wider than the network's own keep its electrons and their depths" {
+    // a bin of k of the network's own holds their electrons, at their mean β weighted by them
+    const gpa = std.testing.allocator;
+    const native = header().bin_kev;
+    const ni = test_elements[5];
+    const fine = try bins(gpa, ni[0], ni[1], ni[2], 70, 20, native);
+    defer gpa.free(fine);
+    for ([_]usize{ 2, 4 }) |k| {
+        const wide = try bins(gpa, ni[0], ni[1], ni[2], 70, 20, native * @as(f64, @floatFromInt(k)));
+        defer gpa.free(wide);
+        try std.testing.expectEqual(fine.len, wide.len * k);
+        for (wide, 0..) |x, d| {
+            var w: f64 = 0;
+            var mass: f64 = 0;
+            var mb: f64 = 0;
+            for (fine[d * k ..][0..k]) |f| {
+                const m = f.amplitude * (1 - @exp(-f.beta * Z_MAX)) / f.beta;
+                w += f.weight;
+                mass += m;
+                mb += m * f.beta;
+            }
+            try std.testing.expectApproxEqRel(w, x.weight, 1e-12);
+            try std.testing.expectApproxEqRel(mb / mass, x.beta, 1e-12);
+            try std.testing.expectApproxEqRel(mass, x.amplitude * (1 - @exp(-x.beta * Z_MAX)) / x.beta, 1e-12);
         }
     }
 }
