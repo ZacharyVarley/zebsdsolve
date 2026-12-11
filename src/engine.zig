@@ -712,7 +712,7 @@ pub const Engine = struct {
     fit_phase: []i32 = &.{},
     fit_ncc: []f32 = &.{},
     tune: Tune = .{},
-    cancel: bool = false,
+    cancel: @import("cancellation.zig").Flag = .{},
     err_buf: [1024]u8 = undefined,
     err_len: usize = 0,
 
@@ -1459,7 +1459,7 @@ pub const Engine = struct {
         defer gpa.free(one);
         var done: usize = 0;
         while (done < cells.len) {
-            if (self.cancel) return error.Cancelled;
+            if (self.cancel.get()) return error.Cancelled;
             const n = @min(cells.len - done, 256);
             const bytes = try self.readCells(cells[done..][0..n], false);
             for (0..n) |k| {
@@ -2462,7 +2462,7 @@ pub const Engine = struct {
         for (0..s.pca_epochs) |_| {
             var d0: u32 = 0;
             while (d0 < sample) : (d0 += chunk) {
-                if (self.cancel) return error.Cancelled;
+                if (self.cancel.get()) return error.Cancelled;
                 const nb = @min(chunk, sample - d0);
                 steps += 1;
                 // a short tail is no sample: it would pull the basis toward its few patterns
@@ -2502,7 +2502,7 @@ pub const Engine = struct {
         g.ensure(&p.pca_coef, @as(u64, total) * kept * 4);
         var d0: u32 = 0;
         while (d0 < total) : (d0 += chunk) {
-            if (self.cancel) return error.Cancelled;
+            if (self.cancel.get()) return error.Cancelled;
             const nb = @min(chunk, total - d0);
             // (a submission a chunk: no one submission keeps a slow device busy for long)
             if (d0 > 0) g.submit();
@@ -2767,7 +2767,7 @@ pub const Engine = struct {
         var at: usize = 0;
         var slot: usize = 0;
         while (true) {
-            const more = at < cells.len and !self.cancel;
+            const more = at < cells.len and !self.cancel.get();
             // (a batch whose averaging is still to be reported lands before the next is recorded:
             // the report reads what its averaging left)
             if (cur) |c| if (!more or self.nl_report == .queued) {
@@ -2784,7 +2784,7 @@ pub const Engine = struct {
             at += n;
             slot = 1 - slot;
             const next = if (at < cells.len) cells[at..][0..@min(batch, cells.len - at)] else after;
-            if (next.len != 0 and !self.cancel) self.readAhead(next);
+            if (next.len != 0 and !self.cancel.get()) self.readAhead(next);
             if (cur) |c| {
                 try self.finishCells(c.rec, c.cells.len, c.recs);
                 try land(ctx, c.cells, c.recs);
@@ -2953,7 +2953,7 @@ pub const Engine = struct {
         self.index_region = cells.len;
         self.index_sweep = 0;
         self.index_accepted = 0;
-        self.cancel = false;
+        self.cancel.set(false);
         for (cells) |c| {
             self.res.phase[@intCast(c)] = -1;
             self.res.sweep[@intCast(c)] = -1;
@@ -3039,7 +3039,7 @@ pub const Engine = struct {
     pub fn indexStep(self: *Engine) !usize {
         const s = &self.set;
         const left = self.index_cells.len - self.index_done;
-        if (left == 0 or self.cancel) return 0;
+        if (left == 0 or self.cancel.get()) return 0;
         // A few batches a call, about 4096 patterns, two at a time in flight (indexBatches); a
         // call ends with nothing in flight, so whatever comes between calls finds the device
         // idle.
@@ -3144,7 +3144,7 @@ pub const Engine = struct {
         t.best = self.tuneValues();
         t.first = t.best;
         t.active = true;
-        self.cancel = false;
+        self.cancel.set(false);
     }
 
     /// Run the trial in hand: index its sample with its settings as indexing would a sweep of
@@ -3162,9 +3162,9 @@ pub const Engine = struct {
         defer gpa.free(cells);
         if (self.set.nlpar and t.run != 0) try self.orderInBlocks(cells);
         const sw = self.set.sweep(if (t.last) self.set.sweeps - 1 else 0);
-        if (self.cancel) return error.Cancelled;
+        if (self.cancel.get()) return error.Cancelled;
         try self.indexBatches(cells, &.{}, .{ .method = sw.method, .bandwidth = sw.bandwidth, .dict_grid = sw.dict_grid }, {}, landNowhere);
-        if (self.cancel) return error.Cancelled;
+        if (self.cancel.get()) return error.Cancelled;
     }
 
     /// The next candidate worth a trial, into `cand`: the values held with the move in hand
@@ -3274,7 +3274,11 @@ pub const Engine = struct {
     pub fn ensureNoise(self: *Engine) !void {
         if (self.noise_fitted or self.noise_tried) return;
         self.noise_tried = true;
-        _ = try self.fitScanNoise();
+        _ = self.fitScanNoise() catch |err| {
+            // (stopped, it was not measured: the next need tries again)
+            if (err == error.Cancelled) self.noise_tried = false;
+            return err;
+        };
     }
 
     /// The most quads a measurement reads: at most 2^27 pixels.
@@ -3406,7 +3410,7 @@ pub const Engine = struct {
         const stride: usize = @max(1, n * px / (1 << 20));
         var t0: usize = 0;
         while (t0 < n) {
-            if (self.cancel) return error.Cancelled;
+            if (self.cancel.get()) return error.Cancelled;
             const k = @min(cn, n - t0);
             for (0..k) |j| quad.of(mids[t0 + j], i.rows, i.cols, cells[4 * j ..]);
             const bytes = try self.readCells(cells[0 .. 4 * k], false);
@@ -3447,7 +3451,7 @@ pub const Engine = struct {
         for (mids, score) |c, sc| if (sc >= cut_at) try kept.append(gpa, c);
         t0 = 0;
         while (t0 < kept.items.len) {
-            if (self.cancel) return error.Cancelled;
+            if (self.cancel.get()) return error.Cancelled;
             const k = @min(cn, kept.items.len - t0);
             for (0..k) |j| quad.of(kept.items[t0 + j], i.rows, i.cols, cells[4 * j ..]);
             const bytes = try self.readCells(cells[0 .. 4 * k], false);
@@ -3699,7 +3703,7 @@ pub const Engine = struct {
                         k += 1;
                     }
                     if (k == 0) continue;
-                    if (self.cancel) return error.Cancelled;
+                    if (self.cancel.get()) return error.Cancelled;
                     self.det.setPoses(poses[0..k]);
                     self.det.project(self.phases.items[p].det[@intFromEnum(lv)], fr, @intCast(k));
                     tk.measure(self.det.sims, @intCast(k), @intCast(px));
@@ -3770,7 +3774,7 @@ pub const Engine = struct {
         while (c0 < n or pending != null) {
             var now: ?Pending = null;
             if (c0 < n) {
-                if (self.cancel) return error.Cancelled;
+                if (self.cancel.get()) return error.Cancelled;
                 const k = @min(chunk, n - c0);
                 g.clear(tk.mixed);
                 for (0..st.layers) |layer| for (0..n_ph) |p| {

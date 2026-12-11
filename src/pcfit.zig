@@ -320,7 +320,7 @@ pub fn run(e: *Engine) !Result {
     const gpa = e.gpa;
     const g = &e.g;
     const s = &e.set;
-    e.cancel = false;
+    e.cancel.set(false);
     // (the vote moves one pattern centre, the scan's steps saying how the beam went from it: a
     // plane fitted before goes, but only once the search has a centre to put in its place; until
     // then it works on a copy)
@@ -339,7 +339,7 @@ pub fn run(e: *Engine) !Result {
     errdefer gpa.free(cells);
     const n_pat: u32 = @intCast(cells.len);
     try e.uploadCells(cells, &.{lv});
-    if (e.cancel) return error.Cancelled;
+    if (e.cancel.get()) return error.Cancelled;
     const pats = e.pats[k_lv];
 
     var tile: u32 = 4096;
@@ -421,7 +421,7 @@ pub fn run(e: *Engine) !Result {
         var c0 = first_c;
         var since_wait: u32 = 0;
         while (c0 < end_c) : (c0 += cand_per_tile) {
-            if (e.cancel) return error.Cancelled;
+            if (e.cancel.get()) return error.Cancelled;
             const k = @min(cand_per_tile, end_c - c0);
             for (0..k) |j| {
                 const c = c0 + @as(u32, @intCast(j));
@@ -464,7 +464,7 @@ pub fn run(e: *Engine) !Result {
         for (lvl_peaks, 0..) |b, pi| g.read(b, 0, std.mem.sliceAsBytes(peaks_h[pi * per_phase ..][0..per_phase]));
         if (n_ph > 1) g.read(lvl_recs, 0, std.mem.sliceAsBytes(recs_h));
         try g.wait();
-        if (e.cancel) return error.Cancelled;
+        if (e.cancel.get()) return error.Cancelled;
 
         // (the slices not scored stay zero in the volumes kept)
         for (first_c..end_c) |c| {
@@ -615,7 +615,7 @@ pub fn run(e: *Engine) !Result {
         fit_phase[b] = @intCast(p);
         fit_ncc[b] = pk[4];
     }
-    if (e.cancel) return error.Cancelled;
+    if (e.cancel.get()) return error.Cancelled;
 
     // what the search found, kept together now that nothing more can fail: the geometry (the
     // plane gone), the record of its grids, its scores and the fit patterns' orientations
