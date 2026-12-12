@@ -238,12 +238,15 @@ pub const Cell = struct {
     centro: bool,
     /// how the crystal was read (cif.zig's account, JSON; owned), or empty
     reading: []const u8 = "",
+    /// the name of the file it was read from (owned), or empty: a saved master's "source"
+    source: []const u8 = "",
 
     pub fn deinit(self: *Cell) void {
         for (self.sites) |s| self.gpa.free(s.positions);
         self.gpa.free(self.sites);
         self.gpa.free(self.pg_ops);
         self.gpa.free(self.reading);
+        self.gpa.free(self.source);
     }
 
     /// The crystal as JSON: its group, cell (Å, degrees) and which of its parameters are free,

@@ -905,11 +905,13 @@ export class Zebsdsolve {
   // ── master patterns simulated (src/simulate.zig) ──
 
   /** Set the crystal to simulate from a CIF's text, which the engine reads into its International Tables standard
-   *  setting (throwing, with the reason, on a file that disagrees with itself). Returns crystal(). */
-  readCif(text) {
+   *  setting (throwing, with the reason, on a file that disagrees with itself); `name`, the file's name, is written
+   *  as a saved master's "source". Returns crystal(). */
+  readCif(text, name = "") {
     return this._frame((f) => {
       const [p, n] = f.str(text);
-      this._check(this.x.ze_sim_read_cif(this.e, p, n), "sim_read_cif");
+      const [q, m] = f.str(name);
+      this._check(this.x.ze_sim_read_cif(this.e, p, n, q, m), "sim_read_cif");
       return this.crystal();
     });
   }

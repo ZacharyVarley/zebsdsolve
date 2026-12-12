@@ -18,6 +18,7 @@ the kernels do it, written out in NumPy here).
 
 Scores come from f32 arithmetic on the GPU: every comparison here has a tolerance.
 """
+import json
 import os
 import sys
 import tempfile
@@ -1185,6 +1186,39 @@ def main():
         s.add_phase(npz)
         same = np.array_equal(s.master(k), s.master(k + 1))
     check("a simulation saved as .npz reads back as it was", same and s.phases[k]["side"] == 501 and s.phases[k + 1]["voltage_kv"] == 20)
+    # A saved master's metadata is strict JSON and holds what kikuchipy rebuilds the crystal
+    # from: each site's position and B (Å²), and the CIF's name, which names the phase. A
+    # flat master (no reflections inside d_min) measures no change: null, not infinity.
+    def bad_constant(c):
+        raise ValueError(f"{c} is not JSON")
+
+    def saved_meta(path):
+        return json.loads(bytes(np.load(path)["meta_json"].tobytes()), parse_constant=bad_constant)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        xtal = s.set_crystal(ROOT / "web" / "app" / "cif" / "GaN.cif")
+        s.configure(sim_halfw=40, sim_dmin_nm=0.05)
+        s.simulate_master()
+        s.save_simulation(Path(tmp) / "gan.npz")
+        m = saved_meta(Path(tmp) / "gan.npz")
+        sites = m["cell"]["sites"]
+        sites_ok = len(sites) == len(xtal["sites"]) and all(
+            np.allclose(a["fract"], b["xyz"], atol=1e-12) and abs(a["b_iso_angstrom_sq"] - b["b_iso"]) < 1e-12 and abs(a["b_iso_angstrom_sq"] - 100 * a["b_iso_nm_sq"]) < 1e-12
+            for a, b in zip(sites, xtal["sites"]))
+        try:
+            import kikuchipy as kp
+            phase = kp.load(Path(tmp) / "gan.npz").phase
+            kp_ok, kp_said = phase.name == "GaN" and len(phase.structure) == 2, f"kikuchipy reads phase {phase.name!r}, {len(phase.structure)} atoms"
+        except ImportError:
+            kp_ok, kp_said = True, "kikuchipy (with ebsdsim) not installed: not read"
+        s.set_crystal({"space_group": 225, "cell": [3.524] * 3 + [90, 90, 90], "sites": [{"symbol": "Ni", "xyz": [0, 0, 0]}]})
+        s.configure(sim_dmin_nm=0.25)
+        s.simulate_master()
+        s.save_simulation(Path(tmp) / "flat.npz")
+        flat = saved_meta(Path(tmp) / "flat.npz")
+    check("a saved master's metadata is JSON and holds the crystal kikuchipy rebuilds",
+          m["source"] == "GaN.cif" and m["engine"].startswith("zebsdsolve ") and sites_ok and kp_ok and flat["last_relative_change"] is None and flat["source"] is None,
+          f"source {m['source']!r}, {len(sites)} sites with fract and B in Å²; {kp_said}; a flat master's change {flat['last_relative_change']}")
     s.close()
     # the real scan indexed with the simulated master, CLAHE on
     s = ze.Solver()

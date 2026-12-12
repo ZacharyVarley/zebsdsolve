@@ -648,18 +648,21 @@ class Solver:
         bytes), which the engine reads into its International Tables standard setting (refusing,
         with the reason, a file that disagrees with itself); or a dict already in that setting,
         {"space_group": n, "cell": (a, b, c, α, β, γ) in Å and degrees, "sites": [{"symbol":
-        "Ni" or "z": 28, "xyz": (x, y, z), "occupancy": 1, "b_iso": Å²}, …]}. Returns the
-        crystal as the engine has it (see `crystal`)."""
+        "Ni" or "z": 28, "xyz": (x, y, z), "occupancy": 1, "b_iso": Å²}, …], "source": a file
+        name (optional)}. A CIF's file name (not its folders) is written as a saved master's
+        "source", which kikuchipy names the phase after. Returns the crystal as the engine has
+        it (see `crystal`)."""
         if isinstance(crystal, dict):
             text = json.dumps(crystal).encode()
             self._check(self._lib.ze_sim_set_crystal(self._e, text, len(text)), "set_crystal")
         else:
             if isinstance(crystal, (bytes, bytearray)):
-                text = bytes(crystal)
+                text, source = bytes(crystal), b""
             else:
                 with open(crystal, "rb") as f:
                     text = f.read()
-            self._check(self._lib.ze_sim_read_cif(self._e, text, len(text)), "set_crystal")
+                source = os.path.basename(os.fspath(crystal)).encode()
+            self._check(self._lib.ze_sim_read_cif(self._e, text, len(text), source, len(source)), "set_crystal")
         return self.crystal()
 
     def edit_crystal(self, cell=None, sites=None):

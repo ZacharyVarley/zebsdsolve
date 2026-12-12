@@ -1022,7 +1022,7 @@ function showEnergy() {
 /** A CIF's text to the engine, which reads it (or says why not). */
 function loadCif(text, name) {
   try {
-    st.crystal = st.ze.readCif(text);
+    st.crystal = st.ze.readCif(text, name);
     st.crystalName = name.replace(/\.cif$/i, "");
     $("sim-name").value = st.crystalName;
     const c = st.crystal, r = c.reading;

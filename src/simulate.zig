@@ -501,10 +501,11 @@ fn metaJson(gpa: std.mem.Allocator, e: *Engine, cell: *const crystal.Cell, sm: *
     _ = kv;
     _ = w;
     const s = &e.set;
-    const Site = struct { index: usize, atomic_number: u32, symbol: []const u8, occupancy: f64, b_iso_nm_sq: f64, multiplicity: usize };
+    // (each site's position in the asymmetric unit and its B in Å² too: kikuchipy rebuilds the crystal from them)
+    const Site = struct { index: usize, atomic_number: u32, symbol: []const u8, fract: [3]f64, occupancy: f64, b_iso_angstrom_sq: f64, b_iso_nm_sq: f64, multiplicity: usize };
     const sites = try gpa.alloc(Site, cell.sites.len);
     defer gpa.free(sites);
-    for (cell.sites, 0..) |si, i| sites[i] = .{ .index = i, .atomic_number = si.z, .symbol = @import("sim/tables.zig").symbols[si.z - 1], .occupancy = si.occupancy, .b_iso_nm_sq = si.b_nm2, .multiplicity = si.positions.len };
+    for (cell.sites, 0..) |si, i| sites[i] = .{ .index = i, .atomic_number = si.z, .symbol = @import("sim/tables.zig").symbols[si.z - 1], .fract = si.xyz, .occupancy = si.occupancy, .b_iso_angstrom_sq = si.b_nm2 * 100, .b_iso_nm_sq = si.b_nm2, .multiplicity = si.positions.len };
     const deg = 180.0 / std.math.pi;
     const n_bins: usize = sm.n_bins_run;
     const multi_bin = n_bins > 1;
@@ -520,7 +521,9 @@ fn metaJson(gpa: std.mem.Allocator, e: *Engine, cell: *const crystal.Cell, sm: *
     try std.json.Stringify.value(.{
         .format = "ebsdsim-master-pattern",
         .format_version = 3,
-        .source = "zebsdsolve",
+        // the file the crystal was read from (kikuchipy names the phase after it), or null
+        .source = if (cell.source.len > 0) @as(?[]const u8, cell.source) else null,
+        .engine = "zebsdsolve " ++ @import("engine.zig").version,
         .voltage_kv = s.sim_voltage_kv,
         .grid_size = 2 * s.sim_halfw + 1,
         .halfw = s.sim_halfw,
@@ -540,7 +543,8 @@ fn metaJson(gpa: std.mem.Allocator, e: *Engine, cell: *const crystal.Cell, sm: *
         .n_bins_run = sm.n_bins_run,
         .n_bin_patterns = sm.n_bins_run,
         .stopped_by_relative_change = sm.stopped != 0,
-        .last_relative_change = sm.last_change,
+        // (null when no change could be measured, a flat pattern's: JSON has no infinity)
+        .last_relative_change = if (std.math.isFinite(sm.last_change)) @as(?f64, sm.last_change) else null,
         .pg_num = cell.point_group,
         .pg_symbol = cell.symbol,
         .space_group = cell.space_group,

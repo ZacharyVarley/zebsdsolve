@@ -159,7 +159,7 @@ _SIGS = {
     "ze_pc_level_scores": ([P, U32, f32p, SZ], I32),
     "ze_pc_level_ballots": ([P, U32, f32p, SZ, f64p], I32),
     "ze_fit_auto": ([P, ctypes.POINTER(PlaneResult)], I32),
-    "ze_sim_read_cif": ([P, ctypes.c_char_p, SZ], I32),
+    "ze_sim_read_cif": ([P, ctypes.c_char_p, SZ, ctypes.c_char_p, SZ], I32),
     "ze_sim_set_crystal": ([P, ctypes.c_char_p, SZ], I32),
     "ze_sim_edit_crystal": ([P, ctypes.c_char_p, SZ], I32),
     "ze_sim_crystal": ([P, ctypes.c_void_p, SZ], ctypes.c_int64),

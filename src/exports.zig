@@ -173,8 +173,9 @@ const simulate_mod = @import("simulate.zig");
 const sim_tables = @import("sim/tables.zig");
 
 /// Set the crystal to simulate from a CIF's text (sim/cif.zig: taken into the standard setting;
-/// a file that disagrees with itself is refused, the last error saying why).
-export fn ze_sim_read_cif(e: *Engine, text: [*]const u8, len: usize) i32 {
+/// a file that disagrees with itself is refused, the last error saying why). `source` names the
+/// file (its name, e.g. "GaN.cif", or empty), written as a saved master's "source".
+export fn ze_sim_read_cif(e: *Engine, text: [*]const u8, len: usize, source: [*]const u8, source_len: usize) i32 {
     var arena: std.heap.ArenaAllocator = .init(e.gpa);
     defer arena.deinit();
     var r: cif_mod.Reader = .{ .arena = arena.allocator() };
@@ -196,6 +197,10 @@ export fn ze_sim_read_cif(e: *Engine, text: [*]const u8, len: usize) i32 {
         cell.deinit();
         return failed(e, "sim_read_cif", err);
     };
+    cell.source = e.gpa.dupe(u8, source[0..source_len]) catch |err| {
+        cell.deinit();
+        return failed(e, "sim_read_cif", err);
+    };
     if (e.crystal) |*c| c.deinit();
     e.crystal = cell;
     return 0;
@@ -203,10 +208,10 @@ export fn ze_sim_read_cif(e: *Engine, text: [*]const u8, len: usize) i32 {
 
 /// Set the crystal to simulate from JSON, already in its standard setting: {"space_group": n,
 /// "cell": [a, b, c, α, β, γ] (Å, degrees), "sites": [{"z": Z or "symbol": "Ni", "xyz": [x,
-/// y, z], "occupancy": 1, "b_iso": Å²}, …]}.
+/// y, z], "occupancy": 1, "b_iso": Å²}, …], "source": the file it came from (optional)}.
 export fn ze_sim_set_crystal(e: *Engine, json: [*]const u8, len: usize) i32 {
     const Site = struct { z: u32 = 0, symbol: []const u8 = "", xyz: [3]f64, occupancy: f64 = 1, b_iso: f64 = 0 };
-    const In = struct { space_group: u32, cell: [6]f64, sites: []const Site };
+    const In = struct { space_group: u32, cell: [6]f64, sites: []const Site, source: []const u8 = "" };
     const parsed = std.json.parseFromSlice(In, e.gpa, json[0..len], .{ .ignore_unknown_fields = true }) catch |err| return failed(e, "sim_set_crystal", err);
     defer parsed.deinit();
     const sites = e.gpa.alloc(crystal_mod.Site, parsed.value.sites.len) catch |err| return failed(e, "sim_set_crystal", err);
@@ -221,7 +226,11 @@ export fn ze_sim_set_crystal(e: *Engine, json: [*]const u8, len: usize) i32 {
         if (z == 0) return failed(e, "sim_set_crystal", error.UnknownElement);
         sites[i] = .{ .z = z, .xyz = s.xyz, .occupancy = s.occupancy, .b_iso = s.b_iso };
     }
-    const cell = crystal_mod.Cell.init(e.gpa, parsed.value.space_group, parsed.value.cell, sites) catch |err| return failed(e, "sim_set_crystal", err);
+    var cell = crystal_mod.Cell.init(e.gpa, parsed.value.space_group, parsed.value.cell, sites) catch |err| return failed(e, "sim_set_crystal", err);
+    cell.source = e.gpa.dupe(u8, parsed.value.source) catch |err| {
+        cell.deinit();
+        return failed(e, "sim_set_crystal", err);
+    };
     if (e.crystal) |*c| c.deinit();
     e.crystal = cell;
     return 0;
@@ -274,6 +283,10 @@ export fn ze_sim_edit_crystal(e: *Engine, json: [*]const u8, len: usize) i32 {
     }
     var next = crystal_mod.Cell.init(e.gpa, c.space_group, cell, sites) catch |err| return failed(e, "sim_edit_crystal", err);
     next.reading = e.gpa.dupe(u8, c.reading) catch |err| {
+        next.deinit();
+        return failed(e, "sim_edit_crystal", err);
+    };
+    next.source = e.gpa.dupe(u8, c.source) catch |err| {
         next.deinit();
         return failed(e, "sim_edit_crystal", err);
     };
