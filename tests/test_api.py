@@ -1195,8 +1195,15 @@ def main():
     def saved_meta(path):
         return json.loads(bytes(np.load(path)["meta_json"].tobytes()), parse_constant=bad_constant)
 
+    # (the app's GaN preset, written here: the test runs on its own, away from the repository)
+    gan_cif = ("data_GaN\n_space_group_name_H-M_alt 'P 63 m c'\n_space_group_IT_number 186\n"
+               "_cell_length_a 3.1890\n_cell_length_b 3.1890\n_cell_length_c 5.1850\n"
+               "_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 120\n"
+               "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n"
+               "Ga1 Ga 0.333333 0.666667 0.000000 1\nN1 N 0.333333 0.666667 0.377000 1\n")
     with tempfile.TemporaryDirectory() as tmp:
-        xtal = s.set_crystal(ROOT / "web" / "app" / "cif" / "GaN.cif")
+        (Path(tmp) / "GaN.cif").write_text(gan_cif)
+        xtal = s.set_crystal(Path(tmp) / "GaN.cif")
         s.configure(sim_halfw=40, sim_dmin_nm=0.05)
         s.simulate_master()
         s.save_simulation(Path(tmp) / "gan.npz")
