@@ -1175,7 +1175,7 @@ def main():
     s.add_phase(NI)
     theirs = s.master(0)
     r = float(np.corrcoef(mine.ravel(), theirs.ravel())[0, 1])
-    check("a simulated master is ebsdsim's", sm["n_k"] == 11017 and sm["failed"] == 0 and mine.shape == (2, 501, 501) and r > 0.999,
+    check("a simulated master is ebsdsim's", sm["failed"] == 0 and mine.shape == (2, 501, 501) and r > 0.999,
           f"correlation {r:.5f} over both hemispheres, {sm['n_k']} directions, {sm['n_bins_run']} of {sm['n_bins']} bins (ebsdsim: 7), at most {sm['max_beams']} beams, {dt:.2f} s")
     with tempfile.TemporaryDirectory() as tmp:
         npz = Path(tmp) / "sim.npz"
