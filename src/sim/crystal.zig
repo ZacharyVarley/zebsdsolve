@@ -225,8 +225,8 @@ pub const Cell = struct {
     dsm: [9]f64,
     centring: u8,
     sites: []SiteCell,
-    /// g/cm³, and the averages the energy model was trained on (Σ Z·occupancy·multiplicity
-    /// over the number of sites times Σ multiplicity, and the same of the atomic weights)
+    /// g/cm³, and the averages the energy model was trained on: the mean atomic number and
+    /// weight of the cell's atoms (Σ Z·occupancy·multiplicity over Σ occupancy·multiplicity)
     density: f64,
     average_z: f64,
     average_a: f64,
@@ -316,7 +316,7 @@ pub const Cell = struct {
             for (out[0..made]) |s| gpa.free(s.positions);
             gpa.free(out);
         }
-        var m_sum: f64 = 0;
+        var n_atoms: f64 = 0; // Σ occupancy × multiplicity: the atoms in the cell
         var z_num: f64 = 0;
         var a_num: f64 = 0;
         for (sites, 0..) |s, i| {
@@ -326,11 +326,10 @@ pub const Cell = struct {
             made += 1;
             const mult: f64 = @floatFromInt(out[i].positions.len);
             const aw = tables.atomic_weights[s.z - 1];
-            m_sum += mult;
+            n_atoms += s.occupancy * mult;
             z_num += @as(f64, @floatFromInt(s.z)) * s.occupancy * mult;
             a_num += aw * s.occupancy * mult;
         }
-        const n_sites: f64 = @floatFromInt(sites.len);
         const pg = sym.pointGroupOfSpaceGroup(space_group) orelse return error.BadSpaceGroup;
         const symbol = foldingSymbol(pg, space_group);
         const pg_ops = try cartesianPointGroup(gpa, ops, dsm);
@@ -353,8 +352,8 @@ pub const Cell = struct {
             .centring = group.latticeLetter(ops) orelse 'P',
             .sites = out,
             .density = a_num / (volume * 6.02214076e2),
-            .average_z = if (m_sum > 0) z_num / (n_sites * m_sum) else 0,
-            .average_a = if (m_sum > 0) a_num / (n_sites * m_sum) else 0,
+            .average_z = if (n_atoms > 0) z_num / n_atoms else 0,
+            .average_a = if (n_atoms > 0) a_num / n_atoms else 0,
             .pg_ops = pg_ops,
             .symbol = symbol,
             .normals = sectorNormals(symbol),
@@ -441,6 +440,30 @@ test "a cell: nickel's orbit, metrics and point group" {
     try std.testing.expectApproxEqRel(@as(f64, 4 * 58.6934 / (0.3524 * 0.3524 * 0.3524 * 602.214076)), cell.density, 1e-12);
     try std.testing.expect(cell.centro);
     try std.testing.expect(allowed('F', 1, 1, 1) and !allowed('F', 1, 0, 0));
+    try std.testing.expectEqual(@as(f64, 28), cell.average_z);
+    try std.testing.expectApproxEqRel(@as(f64, 58.6934), cell.average_a, 1e-12);
+}
+
+test "a cell's mean atomic number and weight are over its atoms, as the energy model's corpus took them" {
+    // The corpus's values (Materials Project structures, the mean over the cell's atoms):
+    // NaCl (mp-22862) 14 and 29.2214; corundum (mp-1143) 10 and 20.3923, its sites' orbits
+    // 12 and 18 atoms, so not the mean over the sites listed (10.5).
+    const gpa = std.testing.allocator;
+    var nacl = try Cell.init(gpa, 225, .{ 5.64, 5.64, 5.64, 90, 90, 90 }, &.{ .{ .z = 11, .xyz = .{ 0, 0, 0 } }, .{ .z = 17, .xyz = .{ 0.5, 0.5, 0.5 } } });
+    defer nacl.deinit();
+    try std.testing.expectApproxEqRel(@as(f64, 14), nacl.average_z, 1e-12);
+    try std.testing.expectApproxEqRel(@as(f64, 29.22138464), nacl.average_a, 1e-9);
+    var al2o3 = try Cell.init(gpa, 167, .{ 4.7589, 4.7589, 12.991, 90, 90, 120 }, &.{ .{ .z = 13, .xyz = .{ 0, 0, 0.35216 } }, .{ .z = 8, .xyz = .{ 0.30624, 0, 0.25 } } });
+    defer al2o3.deinit();
+    try std.testing.expectEqual(@as(usize, 12), al2o3.sites[0].positions.len);
+    try std.testing.expectEqual(@as(usize, 18), al2o3.sites[1].positions.len);
+    try std.testing.expectApproxEqRel(@as(f64, 10), al2o3.average_z, 1e-12);
+    try std.testing.expectApproxEqRel(@as(f64, 20.39225544), al2o3.average_a, 1e-9);
+    // Two half-occupied sites on the same positions are one atom on each: their means, not half.
+    var fecr = try Cell.init(gpa, 225, .{ 3.6, 3.6, 3.6, 90, 90, 90 }, &.{ .{ .z = 26, .xyz = .{ 0, 0, 0 }, .occupancy = 0.5 }, .{ .z = 24, .xyz = .{ 0, 0, 0 }, .occupancy = 0.5 } });
+    defer fecr.deinit();
+    try std.testing.expectApproxEqRel(@as(f64, 25), fecr.average_z, 1e-12);
+    try std.testing.expectApproxEqRel(@as(f64, (55.845 + 51.9961) / 2.0), fecr.average_a, 1e-12);
 }
 
 test "a special position given to four decimals is one atom, not three" {
