@@ -139,7 +139,7 @@ class StoredOrientations(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def write(self, layout, name=None, scan_rotation=None, pcs=None):
+    def write(self, layout, name=None, scan_rotation=None, pcs=None, phases=(("Ni", 225, 11), ("GaN", 186, 9)), first=1):
         path = Path(self.tmp.name) / f"{name or layout}.h5"
         e = written(self.q, self.phase, PLANTED[layout], MISORIENTED[layout])
         n, rows, cols = len(e), self.rows, self.cols
@@ -159,14 +159,14 @@ class StoredOrientations(unittest.TestCase):
                 if pcs is not None:
                     for k, v in pcs.items():
                         d[k] = v
-                for pid, (name, sg, laue) in enumerate([("Ni", 225, 11), ("GaN", 186, 9)], 1):
+                for pid, (name, sg, laue) in enumerate(phases, 1):
                     g = h.create_group(f"Phases/{pid}")
                     g["Phase Name"] = [name]
                     g["Space Group"] = np.array([sg], np.int32)
                     g["Laue Group"] = np.array([laue], np.int32)
                 d["Processed Patterns"] = self.patterns
                 d["Euler"] = e.astype(np.float32)
-                d["Phase"] = np.where(self.missing, 0, self.phase + 1).astype(np.uint8)
+                d["Phase"] = np.where(self.missing, 0, self.phase + first).astype(np.uint8)
                 d["Band Contrast"] = np.arange(n, dtype=np.uint8)
                 d["X"] = np.tile(np.arange(cols, dtype=np.float32), rows)
                 d["X"].attrs["Unit"] = "um"
@@ -241,8 +241,11 @@ class StoredOrientations(unittest.TestCase):
 
     def test_h5oina_export(self):
         """An .h5oina made from the Oxford acquisition: the acquisition copied but for its
-        patterns and spectra, the indexing the engine's, its angles in the convention found."""
-        src = self.write("oxford")
+        patterns and spectra, the indexing the engine's, its angles in the convention found, its
+        phases the engine's alone (not a phase the acquisition lists and the engine did not
+        index, nor the acquisition's account of those it did)."""
+        # (the acquisition numbers them otherwise: Ti first, which the engine did not index)
+        src = self.write("oxford", phases=(("Ti", 194, 9), ("Ni", 0, 11), ("GaN", 186, 9)), first=2)
         out = Path(self.tmp.name) / "results.h5oina"
         s = Solver()
         try:
@@ -258,6 +261,7 @@ class StoredOrientations(unittest.TestCase):
             q = r["quaternions"].reshape(-1, 4).astype(np.float64)
             ph = r["phase"].reshape(-1)
             frame = s.frame
+            phases = s.phases
         finally:
             s.close()
         with h5py.File(out, "r") as f:
@@ -284,8 +288,15 @@ class StoredOrientations(unittest.TestCase):
             got_det = h["Detector Orientation Euler"][0].astype(np.float64)
             self.assertLess(np.abs(np.angle(np.exp(1j * (got_det - [0, np.pi / 2, 0])))).max(), 1e-5, got_det)
             self.assertEqual(h["Detector Orientation Euler"].attrs["Unit"], "rad")
+            # each as its master has it
             self.assertEqual(sorted(h["Phases"].keys()), ["1", "2"])
-            self.assertEqual(h["Phases/2/Phase Name"][0], b"GaN")
+            for i, p in enumerate(phases, 1):
+                self.assertEqual(h[f"Phases/{i}/Phase Name"][0].decode(), p["name"])
+                self.assertEqual(h[f"Phases/{i}/Space Group"][0], p["space_group"])
+            self.assertEqual(h["Phases/1/Space Group"][0], 225)
+            self.assertEqual(h["Phases/1/Lattice Dimensions"].attrs["Unit"], "angstrom")
+            np.testing.assert_allclose(h["Phases/1/Lattice Angles"][0], np.pi / 2, atol=1e-6)
+            self.assertIn("Header/Phases", f["zebsdsolve/Left Out"][()].decode())
             z = f["zebsdsolve"]
             self.assertEqual(z["NCC"].shape, (len(ph),))
             self.assertIn("Processed Patterns", z["Left Out"][()].decode())

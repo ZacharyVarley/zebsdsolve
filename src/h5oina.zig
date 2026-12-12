@@ -5,8 +5,9 @@
 //! and anything else stored per map cell with more than 64 values (spectra), which a results
 //! file has no use for, an earlier processing's solutions (the scan's Data Processing), and
 //! the indexing, which is this engine's: the orientations in the engine's convention
-//! (convention.zig: found from the acquisition's own orientations, or set), the phase of each
-//! cell as the acquisition numbers its phases (new ones added for phases it does not have),
+//! (convention.zig: found from the acquisition's own orientations, or set), the phases, the
+//! engine's alone and as its masters have them, numbered 1.. in the engine's order (the
+//! acquisition's, of an indexing no longer in the file, left out), the phase of each cell so,
 //! whether a cell was indexed, and the pattern centre of each cell in Oxford's convention. The
 //! acquisition's other measures of its indexing (the mean angular deviation, the bands found
 //! and the like) are kept with their values cleared, NaN or 0, so that a reader that expects
@@ -27,7 +28,6 @@ const engine = @import("engine.zig");
 const rot = @import("rot.zig");
 const hdf5 = @import("io/hdf5.zig");
 const W = @import("io/hdf5_write.zig");
-const convention = @import("convention.zig");
 const Geometry = @import("geometry.zig").Geometry;
 const scan_mod = @import("scan.zig");
 
@@ -92,6 +92,12 @@ const Copy = struct {
                 // longer in the file)
                 if (std.mem.eql(u8, name, "Data Processing") and std.mem.count(u8, sub, "/") == 2) {
                     try self.omit(sub, "an earlier processing's solutions");
+                    continue;
+                }
+                // (the header's phases: the acquisition's indexing's, the engine's written in
+                // their place)
+                if (src == self.header_src and std.mem.eql(u8, name, "Phases")) {
+                    try self.omit(sub, "the acquisition's phases");
                     continue;
                 }
                 try self.group(addr, try self.out.group(dst, name), sub);
@@ -271,9 +277,11 @@ pub fn write(e: *Engine) ![]u8 {
     if ((try h.child(h.root, "zebsdsolve")) != null) return error.AlreadyAZebsdsolveExport;
     // (the engine numbers the cells row-major over the raster; the acquisition's must be so)
     if (!try followsRaster(h, gpa, s.h5_data.?, info)) return error.CellsOffTheRaster;
+    // (an acquisition with no orientations of its own is none to write results in place of)
     var stored = (try s.storedOrientations(gpa)) orelse return error.NoStoredOrientations;
-    defer stored.deinit(gpa);
-    const matched = try convention.matchLabels(gpa, e.res.phase, stored.phase, e.phases.items.len);
+    stored.deinit(gpa);
+    // (Phase is a byte, 0 a cell with no solution)
+    if (e.phases.items.len > 255) return error.TooManyPhases;
 
     var out = try W.File.init(gpa);
     defer out.deinit();
@@ -283,21 +291,11 @@ pub fn write(e: *Engine) ![]u8 {
     const data = copy.data orelse return error.NoScanInFile;
     const header = copy.header orelse return error.NoScanInFile;
 
-    // the phases: the acquisition's as it numbers them, and the engine's it does not have
+    // the phases: the engine's, numbered 1.. in its order, each as its master has it
     const phases_node = try out.group(header, "Phases");
-    var next: i32 = 1;
-    for (phases_node.links.items) |l| next = @max(next, (std.fmt.parseInt(i32, l.name, 10) catch 0) + 1);
-    var ids: [convention.max_phases]i32 = @splat(0);
-    for (e.phases.items, 0..) |*p, i| {
-        if (i >= convention.max_phases) break;
-        if (matched[i] > 0) {
-            ids[i] = matched[i];
-            continue;
-        }
-        ids[i] = next;
-        next += 1;
+    for (e.phases.items, 1..) |*p, id| {
         var nb: [16]u8 = undefined;
-        const g = try out.group(phases_node, try std.fmt.bufPrint(&nb, "{d}", .{ids[i]}));
+        const g = try out.group(phases_node, try std.fmt.bufPrint(&nb, "{d}", .{id}));
         const m = &p.master;
         // (strings as Oxford's: variable-length, one in an array of one)
         const one = [_]u64{1};
@@ -318,7 +316,6 @@ pub fn write(e: *Engine) ![]u8 {
         const la = try out.dataset(g, "Lattice Angles", .{ .dtype = W.Type.f32_, .dims = &dims13, .bytes = std.mem.sliceAsBytes(&angles) });
         try out.attribute(la, "Unit", .{ .dtype = W.Type.vstr, .bytes = "rad" });
     }
-    if (next > 256) return error.TooManyPhases;
 
     // the indexing, the engine's
     const crystal = try gpa.alloc(rot.Quat, e.phases.items.len);
@@ -333,7 +330,7 @@ pub fn write(e: *Engine) ![]u8 {
     var indexed: usize = 0;
     for (0..n) |i| {
         const ph = e.res.phase[i];
-        if (ph < 0 or ph >= e.phases.items.len or ph >= convention.max_phases) {
+        if (ph < 0 or ph >= e.phases.items.len) {
             @memset(euler[3 * i ..][0..3], 0);
             phase[i] = 0;
             err[i] = 0;
@@ -342,7 +339,7 @@ pub fn write(e: *Engine) ![]u8 {
         const q = e.res.quat[4 * i ..][0..4];
         const b = rot.toBunge(frame.toFrame(.{ q[0], q[1], q[2], q[3] }, crystal[@intCast(ph)]));
         for (0..3) |k| euler[3 * i + k] = @floatCast(b[k]);
-        phase[i] = @intCast(ids[@intCast(ph)]);
+        phase[i] = @intCast(ph + 1);
         err[i] = 1;
         indexed += 1;
     }
