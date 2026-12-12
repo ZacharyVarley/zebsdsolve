@@ -255,6 +255,34 @@ def main():
           f"median {np.median(disr):.3f}°, within 1°: {100 * (disr < 1).mean():.0f} %; {said[0] if said else ''}")
     s.index()
     check("its templates are built once", not any(e["text"].startswith("hybrid:") for e in s.events() if e["kind"] == "log"))
+
+    # A region indexed under the geometry and phases of the results on the map adds to them;
+    # one indexed under others replaces them, so that the map (and every export of it) holds
+    # one geometry and one set of phases.
+    def replaced():
+        return sum("its results are replaced" in e["text"] for e in s.events() if e["kind"] == "log")
+
+    g = s.geometry
+    s.set_geometry(pc=(g["pc"][0] + 0.005, g["pc"][1], g["pc"][2]))
+    s.configure(roi_x=0, roi_y=0, roi_w=6, roi_h=8)
+    s.index()
+    left = s.results()["phase"] >= 0
+    n_moved = replaced()
+    s.configure(roi_x=6)
+    s.index()
+    both = s.results()["phase"] >= 0
+    n_same = replaced()
+    s.clear_phases()
+    s.add_phase(NI)
+    s.configure(roi_x=0)
+    s.index()
+    again = s.results()["phase"] >= 0
+    n_phases = replaced()
+    s.set_geometry(pc=g["pc"])
+    s.configure(roi_w=0, roi_h=0)
+    check("a region indexed under another geometry or other phases replaces the map's results, under the same adds to them",
+          left[:, :6].all() and not left[:, 6:].any() and n_moved == 1 and both.all() and n_same == 0 and again[:, :6].all() and not again[:, 6:].any() and n_phases == 1,
+          f"pattern centre moved: {left.sum()} of {left.size} cells kept; same again on the right: {both.sum()}; the phase added again: {again.sum()}")
     s.configure(method="spherical")
 
     # the static background as the patterns' own average: random orientations average flat

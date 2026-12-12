@@ -207,6 +207,9 @@ const Dictionary = struct {
 
 pub const Phase = struct {
     master: master_mod.Master,
+    /// which phase this is, as added (Engine.phases_added): an index is reused after
+    /// clearPhases, an id is not
+    id: u64 = 0,
     /// the filtered master per level: on the device, on the host, what it was filtered for,
     /// and a count of its rebuilds (what was derived from it knows by that when it is stale)
     det: [2]detector.MasterGpu = .{ .{}, .{} },
@@ -500,6 +503,9 @@ pub const Results = struct {
     sweep: []i32 = &.{},
     /// whether the stored match's refinement had settled
     settled: []bool = &.{},
+    /// the geometry and the phases the results were indexed under (Engine.resultsKey; 0:
+    /// none): an index run under others replaces them rather than adding to them
+    key: u64 = 0,
 
     fn resize(self: *Results, gpa: Allocator, n: usize) !void {
         self.free(gpa);
@@ -521,6 +527,7 @@ pub const Results = struct {
         @memset(self.z, 0);
         @memset(self.sweep, -1);
         @memset(self.settled, false);
+        self.key = 0;
     }
 
     fn free(self: *Results, gpa: Allocator) void {
@@ -596,6 +603,8 @@ pub const Engine = struct {
     events: events_mod.Sink,
     source: Source = .none,
     phases: std.ArrayList(Phase) = .empty,
+    /// phases added since the engine began: the last one's id
+    phases_added: u64 = 0,
     bands: std.ArrayList(*Band) = .empty,
     band_clock: u64 = 0,
     /// the spherical work buffers, pointed at the band in use
@@ -1957,7 +1966,8 @@ pub const Engine = struct {
     pub fn addMaster(self: *Engine, m: master_mod.Master) !u32 {
         try self.peaks.ensureUnusedCapacity(self.gpa, 1);
         for (self.bands.items) |b| try b.ph.ensureUnusedCapacity(self.gpa, 1);
-        try self.phases.append(self.gpa, .{ .master = m });
+        self.phases_added += 1;
+        try self.phases.append(self.gpa, .{ .master = m, .id = self.phases_added });
         self.peaks.appendAssumeCapacity(.{});
         for (self.bands.items) |b| b.ph.appendAssumeCapacity(null);
         self.events.log("phase {d}: {s} ({s}, {d} px, point group {s})", .{ self.phases.items.len - 1, m.name, m.source, m.side, if (m.point_group >= 1 and m.point_group <= 32) sym.point_group_names[m.point_group - 1] else "?" });
@@ -2976,8 +2986,24 @@ pub const Engine = struct {
         return cells;
     }
 
+    /// What the exports label every result with: the geometry and the phases (never zero).
+    fn resultsKey(self: *const Engine) u64 {
+        var h = std.hash.Wyhash.init(0);
+        h.update(std.mem.asBytes(&self.geo));
+        for (self.phases.items) |*p| h.update(std.mem.asBytes(&p.id));
+        return h.final() | 1;
+    }
+
     pub fn indexBegin(self: *Engine) !void {
         if (self.phases.items.len == 0) return error.NoPhases;
+        // Results indexed under another geometry or other phases are replaced, not added to:
+        // the map, and the exports that write it, hold one run's geometry and phases.
+        const key = self.resultsKey();
+        if (self.res.key != 0 and self.res.key != key) {
+            self.res.clear();
+            self.events.log("index: the geometry or the phases differ from those the map was indexed under: its results are replaced", .{});
+        }
+        self.res.key = key;
         const cells = try self.regionCells();
         self.gpa.free(self.index_cells);
         self.index_cells = cells;
