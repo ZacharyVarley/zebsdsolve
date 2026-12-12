@@ -1,9 +1,17 @@
 //! The directions a master pattern is simulated for: the pixels of the Lambert square whose
-//! direction lies in the point group's fundamental sector (with a tolerance of two pixels), on
+//! direction lies in the point group's fundamental sector or within `reach` pixels of it, on
 //! the northern hemisphere, and on the southern one too for a crystal without a centre of
 //! symmetry. In row order, the row (ii) outer and the column (jj) inner.
 const std = @import("std");
 const lambert = @import("../lambert.zig");
+
+/// How far, in pixels, one of the four pixels a direction is sampled between can lie from it:
+/// a diagonal step on the Lambert square turns a direction by at most √(π²/2 + 2) times the
+/// step (beside the square's diagonals near its centre, where the angle about the pole turns by
+/// π/√2 and the colatitude by √2), at any half-width. The master is unfolded from each pixel's
+/// equivalent inside the sector, read between the four pixels around it: within this band of
+/// the sector, all four are simulated.
+pub const reach = @sqrt(std.math.pi * std.math.pi / 2.0 + 2.0);
 
 pub const Grid = struct {
     gpa: std.mem.Allocator,
@@ -22,7 +30,14 @@ pub const Grid = struct {
     pub fn init(gpa: std.mem.Allocator, halfw: u32, normals: []const [3]f64, centro: bool) !Grid {
         if (halfw < 2) return error.BadSetting;
         const hw: i32 = @intCast(halfw);
-        const eps = 2.0 / @as(f64, @floatFromInt(halfw));
+        // the band, in angle, against the normals made unit vectors (the tables' are not all)
+        const eps = reach / @as(f64, @floatFromInt(halfw));
+        if (normals.len > 8) return error.BadSetting;
+        var unit: [8][3]f64 = undefined;
+        for (normals, 0..) |n, i| {
+            const l = @sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            unit[i] = .{ n[0] / l, n[1] / l, n[2] / l };
+        }
         var khat: std.ArrayList([3]f32) = .empty;
         errdefer khat.deinit(gpa);
         var kij: std.ArrayList([3]i32) = .empty;
@@ -37,7 +52,7 @@ pub const Grid = struct {
                     const y = @as(f64, @floatFromInt(jj)) / @as(f64, @floatFromInt(hw));
                     const d = lambert.squareToSphere(x, y, south);
                     var inside = true;
-                    for (normals) |nrm| inside = inside and d[0] * nrm[0] + d[1] * nrm[1] + d[2] * nrm[2] >= -eps;
+                    for (unit[0..normals.len]) |nrm| inside = inside and d[0] * nrm[0] + d[1] * nrm[1] + d[2] * nrm[2] >= -eps;
                     if (!inside) continue;
                     try khat.append(gpa, .{ @floatCast(d[0]), @floatCast(d[1]), @floatCast(d[2]) });
                     try kij.append(gpa, .{ ii, jj, if (south) -1 else 1 });
@@ -111,4 +126,54 @@ test "a sector holds an equivalent of every direction, and is 1/|G| of the spher
         const share = @as(f64, @floatFromInt(inside)) / (2 * n * n) * @as(f64, @floatFromInt(cell.pg_ops.len));
         try std.testing.expectApproxEqAbs(@as(f64, 1), share, 0.02);
     }
+}
+
+test "the grid holds the four pixels every pixel of the master is read from" {
+    // Every pixel of both sheets, its equivalent picked as master.fromSector picks it (the
+    // deepest inside the sector), the four pixels that equivalent is read between: each is
+    // simulated. (With a band of two pixels against the tables' normals, of length √2 in the
+    // cubic groups, m-3m at half-width 101 lacked one of the four for 296 pixels.)
+    const rot = @import("../rot.zig");
+    const gpa = std.testing.allocator;
+    const groups = try eachFolding(gpa);
+    defer gpa.free(groups);
+    for ([_]u32{ 50, 101 }) |hw| for (groups) |sg| {
+        var cell = try testCell(gpa, sg);
+        defer cell.deinit();
+        var g = try Grid.init(gpa, hw, cell.normals, cell.centro);
+        defer g.deinit();
+        const side = 2 * hw + 1;
+        const last: f64 = @floatFromInt(side - 1);
+        const stored = try gpa.alloc(bool, 2 * side * side);
+        defer gpa.free(stored);
+        @memset(stored, false);
+        const h: i32 = @intCast(hw);
+        for (g.kij) |k| stored[(@as(usize, if (k[2] < 0) 1 else 0) * side + @as(usize, @intCast(k[1] + h))) * side + @as(usize, @intCast(k[0] + h))] = true;
+        const eps = 1.0 / @as(f64, @floatFromInt(hw));
+        for (0..2) |hemi| for (0..side) |row| for (0..side) |col| {
+            const d = lambert.squareToSphere(2 * @as(f64, @floatFromInt(col)) / last - 1, 2 * @as(f64, @floatFromInt(row)) / last - 1, hemi == 1);
+            var rep = d;
+            var best: f64 = -std.math.inf(f64);
+            var best_in = false;
+            for (cell.pg_ops) |op| {
+                const t = rot.matVec(op, d);
+                var m: f64 = std.math.inf(f64);
+                for (cell.normals) |n| m = @min(m, rot.dot(t, n));
+                const inside = m >= -eps;
+                if ((inside and !best_in) or (inside == best_in and m > best)) {
+                    best = m;
+                    best_in = inside;
+                    rep = t;
+                }
+                if (cell.normals.len == 0) break;
+            }
+            const south: usize = if (rep[2] < 0 and !cell.centro) 1 else 0;
+            const uv = lambert.sphereToSquare(rep);
+            const c0: usize = @intFromFloat(@floor((uv[0] + 1) / 2 * last));
+            const r0: usize = @intFromFloat(@floor((uv[1] + 1) / 2 * last));
+            for ([_]usize{ r0, @min(r0 + 1, side - 1) }) |r| for ([_]usize{ c0, @min(c0 + 1, side - 1) }) |c| {
+                try std.testing.expect(stored[(south * side + r) * side + c]);
+            };
+        };
+    };
 }
