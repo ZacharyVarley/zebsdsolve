@@ -961,7 +961,7 @@ export fn ze_stored_orientations(e: *Engine, euler: [*]f64, phase: [*]i32, n: u6
     return 1;
 }
 
-/// The convention the exports write orientations in, as JSON (axes, active, crystal and a
+/// The convention the .ctf and .h5oina write orientations in, as JSON (axes, active, crystal and a
 /// line describing it); returns its length (copied when cap suffices).
 export fn ze_frame(e: *Engine, buf: [*]u8, cap: usize) usize {
     var line: [1024]u8 = undefined;
@@ -972,7 +972,7 @@ export fn ze_frame(e: *Engine, buf: [*]u8, cap: usize) usize {
     return text.len;
 }
 
-/// Set the convention the exports write in: JSON as `ze_frame` gives it (axes, active,
+/// Set the convention the .ctf and .h5oina write in: JSON as `ze_frame` gives it (axes, active,
 /// crystal; others ignored), or empty for the engine's own.
 export fn ze_set_frame(e: *Engine, json: [*]const u8, len: usize) i32 {
     if (len == 0) {

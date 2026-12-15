@@ -4,6 +4,7 @@ const std = @import("std");
 const engine = @import("engine.zig");
 const rot = @import("rot.zig");
 const sym = @import("sym.zig");
+const convention = @import("convention.zig");
 
 const Engine = engine.Engine;
 
@@ -138,16 +139,21 @@ fn tslSymmetry(laue: sym.Laue) u32 {
 }
 
 /// The results as text (caller frees): kind 0 EDAX/TSL .ang, 1 HKL .ctf. Orientations are
-/// Bunge angles of the stored quaternions (each in its phase's fundamental zone), written in
-/// the engine's convention (`Engine.convention`, convention.zig): its own frame (kikuchipy's: x
-/// on the surface toward the detector, z out of it, each master's crystal axes) unless one was
-/// identified from the maker's own orientations or set; the header names it. Cells not indexed
-/// carry the formats' own markers.
+/// Bunge angles of the stored quaternions (each in its phase's fundamental zone). Neither format
+/// can say how its crystal axes sit on the lattice, so each is written with its maker's on a
+/// hexagonal cell. The .ang is always in the engine's own frame (kikuchipy's, and EDAX's: x on
+/// the surface toward the detector, z out of it, X ∥ a, Z ∥ c*), whatever convention is in use.
+/// The .ctf is X ∥ a*, Z ∥ c, its sample axes the convention's in use (`Engine.convention`,
+/// convention.zig). The headers name the frame. Cells not indexed carry the formats' own markers.
 pub fn exportText(e: *Engine, kind: u32) ![]u8 {
     for (e.phases.items) |p| if (p.master.lattice == null) return error.MissingPhaseLattice;
     const i = try e.info();
     const gpa = e.gpa;
-    const frame = e.convention;
+    var frame: convention.Frame = .{};
+    if (kind == 1) {
+        frame = e.convention;
+        frame.crystal = .x_astar_z_c;
+    }
     const crystal = try gpa.alloc(rot.Quat, e.phases.items.len);
     defer gpa.free(crystal);
     for (e.phases.items, crystal) |*p, *c| c.* = frame.crystalOf(p.master.lattice) orelse return error.MissingPhaseLattice;

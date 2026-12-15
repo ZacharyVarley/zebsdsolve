@@ -917,7 +917,7 @@ class Solver:
         Returns a dict: `frame` (as `frame` has it), `cells` compared, `within` (the fraction
         within 2°), `median_deg`, `runner_up_deg` (the best other convention's median: how
         clearly this one was told), `matched` (the reference's label for each phase),
-        `installed` (the exports take the convention when it was told clearly: median under 5°,
+        `installed` (the .ctf and .h5oina take the convention when it was told clearly: median under 5°,
         and the best other's at least twice that and 5° more), and the misorientation left
         between the reference and these results, which no convention removes and nothing
         applies: `misorientation` (rotation vector, radians, about the engine's x toward the
@@ -943,7 +943,9 @@ class Solver:
 
     @property
     def frame(self):
-        """The reference frame convention the exports write orientations in: `axes` (the
+        """The reference frame convention the .ctf (its sample axes and sense; its crystal axes
+        are always X on a*, Z on c) and .h5oina write orientations in. The .ang and .h5 are
+        always in the engine's own. `axes` (the
         convention's sample X, Y, Z as the engine's axes, 1 x on the surface toward the
         detector, 2 y the tilt axis, 3 z out of the surface, negative reversed), `active`,
         `crystal` (x_a_z_cstar, the masters' own; x_astar_z_c; y_b_z_cstar; y_bstar_z_c) and
