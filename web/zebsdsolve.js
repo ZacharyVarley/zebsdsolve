@@ -1513,8 +1513,8 @@ export class Zebsdsolve {
    *  from `euler` (Bunge, radians, 3 per map cell) and `phase` (a label per cell, negative: not
    *  indexed), or with neither the scan file's own. Resolves to { frame, cells, within,
    *  median_deg, runner_up_deg, matched, installed, misorientation, misorientation_rows,
-   *  misorientation_cols, misorientation_cells } (python: Solver.identify_frame); the exports
-   *  take the convention when it was told clearly. The misorientation left (a rotation vector,
+   *  misorientation_cols, misorientation_cells } (python: Solver.identify_frame); the .ctf and
+   *  .h5oina take the convention when it was told clearly. The misorientation left (a rotation vector,
    *  radians, about the engine's sample axes, and how it changes over the rows and the columns)
    *  is reported, never applied. */
   identifyFrame(euler = null, phase = null) {
@@ -1533,7 +1533,7 @@ export class Zebsdsolve {
     }));
   }
 
-  /** The convention the exports write orientations in: { axes, active, crystal, text }
+  /** The convention the .ctf and .h5oina write orientations in: { axes, active, crystal, text }
    *  (python: Solver.frame); the engine's own (kikuchipy's) until identified or set. */
   get frame() {
     return this._frame((f) => {

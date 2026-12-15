@@ -615,21 +615,50 @@ def main():
         dt[mk] = np.degrees(s.disorientation(rt["quaternions"].reshape(-1, 4)[mk], toy["quaternions"].reshape(-1, 4)[mk], phase=k))
     grains = len(np.unique(toy["quaternions"].reshape(-1, 4), axis=0))
     # the convention the exports write in, and finding it again from what they wrote: one planted
-    # (the sample's axes exchanged, active angles, GaN's crystal axes on a*), written to an .ang,
-    # read back and identified against the results; nickel and GaN told apart by their labels
+    # (the sample's axes exchanged, active angles, GaN's crystal axes on a*), written to a .ctf,
+    # read back and identified against the results; nickel and GaN told apart by their labels.
+    # The .ang is the engine's frame whatever convention is in use, and either format's crystal
+    # axes are its maker's: GaN's X on a in the .ang, on a* in the .ctf
     planted = {"axes": [2, -1, 3], "active": True, "crystal": "x_astar_z_c"}
-    s.frame = planted
+    def read_ctf(path):
+        lines = open(path, encoding="utf-8").read().splitlines()
+        at = next(i for i, l in enumerate(lines) if l.startswith("Phase\tX\tY"))
+        return lines[1], np.loadtxt(lines[at + 1:], delimiter="\t", ndmin=2)
     with tempfile.TemporaryDirectory() as d:
+        own = {"ang": os.path.join(d, "own.ang"), "ctf": os.path.join(d, "own.ctf")}
+        for p in own.values():
+            s.export(p)
+        s.frame = planted
         s.export(os.path.join(d, "planted.ang"))
-        header = [l for l in open(os.path.join(d, "planted.ang"), encoding="utf-8") if l.startswith("# FRAME:")]
-        cols_ang = np.loadtxt(os.path.join(d, "planted.ang"), comments="#", usecols=(0, 1, 2, 7), ndmin=2)
+        s.export(os.path.join(d, "planted.ctf"))
+        prj, cols_ctf = read_ctf(os.path.join(d, "planted.ctf"))
+        own_prj, own_ctf = read_ctf(own["ctf"])
+        own_text = open(own["ang"], encoding="utf-8").read()
+        same_ang = own_text == open(os.path.join(d, "planted.ang"), encoding="utf-8").read()
+        own_ang = np.loadtxt(own["ang"], comments="#", usecols=(0, 1, 2), ndmin=2)
+    def bunge_matrix(e):
+        (c1, c, c2), (s1, s_, s2) = np.cos(e).T, np.sin(e).T
+        return np.stack([c1 * c2 - s1 * s2 * c, s1 * c2 + c1 * s2 * c, s2 * s_,
+                         -c1 * s2 - s1 * c2 * c, -s1 * s2 + c1 * c2 * c, c2 * s_,
+                         s1 * s_, -c1 * s_, c], -1).reshape(-1, 3, 3)
+    # the turn the .ctf's crystal axes make on the .ang's, by phase (a* is 30° from a toward b)
+    c30, s30 = np.sqrt(3) / 2, 0.5
+    on_astar = np.array([[c30, s30, 0], [-s30, c30, 0], [0, 0, 1]])
+    off = {}
+    for k in (0, 1):
+        mk = found == k
+        g_ang, g_ctf = bunge_matrix(own_ang[mk]), bunge_matrix(np.radians(own_ctf[mk, 5:8]))
+        off[k] = np.abs(g_ctf - (on_astar if k == 1 else np.eye(3)) @ g_ang).max()
+    check("the .ang is the engine's frame whatever convention is set; a hexagonal phase has X on a in it and on a* in the .ctf",
+          same_ang and "# FRAME: X +x Y +y Z +z, passive, X||a Z||c*\n" in own_text and "X +x Y +y Z +z, passive, X||a* Z||c" in own_prj
+          and max(off.values()) < 1e-4, f".ang unchanged {same_ang}; {own_prj}; largest difference by phase {off}")
     written = s.frame["text"]
     s.frame = None
-    labels = np.where((cols_ang[:, :3] > 2 * np.pi + 0.01).any(1), -1, cols_ang[:, 3]).astype(np.int32)
-    pf = s.identify_frame(cols_ang[:, :3], labels)
-    check("a planted convention is found again from the .ang it was written in", pf["frame"]["axes"] == planted["axes"] and pf["frame"]["active"]
+    labels = np.where(cols_ctf[:, 0] == 0, -1, cols_ctf[:, 0]).astype(np.int32)
+    pf = s.identify_frame(np.radians(cols_ctf[:, 5:8]), labels)
+    check("a planted convention is found again from the .ctf it was written in", pf["frame"]["axes"] == planted["axes"] and pf["frame"]["active"]
           and pf["frame"]["crystal"] == "x_astar_z_c" and pf["installed"] and np.degrees(np.linalg.norm(pf["misorientation"])) < 0.01
-          and s.frame["axes"] == planted["axes"] and pf["matched"] == [1, 2] and header == [f"# FRAME: {written}\n"] and pf["median_deg"] < 0.01 and pf["runner_up_deg"] > 5,
+          and s.frame["axes"] == planted["axes"] and pf["matched"] == [1, 2] and written in prj and pf["median_deg"] < 0.01 and pf["runner_up_deg"] > 5,
           f"{pf['frame']['text']}; median {pf['median_deg']:.4f}°, misorientation left {np.degrees(np.linalg.norm(pf['misorientation'])):.4f}°, the next convention {pf['runner_up_deg']:.1f}°, phases matched to labels {pf['matched']}")
     # counted electrons: whole numbers, 20 a pixel on average, as noisy as counts are
     raw = np.stack([s.pattern(c, processed=False) for c in range(0, 560, 7)])

@@ -585,7 +585,7 @@ pub const Engine = struct {
     /// that a fit is a function of the scan, the settings and what was given, not of the fits
     /// run before it.
     geo_given: Geometry = .{},
-    /// The frame the exports write orientations in (convention.zig): the engine's own until
+    /// The frame the .ctf and .h5oina write orientations in (convention.zig; output.zig): the engine's own until
     /// one is identified from the maker's own orientations or set; a new scan resets it.
     convention: convention_mod.Frame = .{},
     /// an export made by a call that asked its size, for the call that takes it (exports.zig)
@@ -870,7 +870,7 @@ pub const Engine = struct {
     }
 
     /// The frame the maker's orientations in `ref` are in (with none, the scan file's own),
-    /// found against this engine's results (convention.identify). The exports take it when it
+    /// found against this engine's results (convention.identify). The .ctf and .h5oina take it when it
     /// was told clearly: its median under 5°, and the best other convention's at least twice
     /// that and 5° more. The misorientation left is reported, never applied.
     pub fn identifyFrame(self: *Engine, ref: ?convention_mod.Reference) !struct { found: convention_mod.Found, installed: bool } {
@@ -899,7 +899,7 @@ pub const Engine = struct {
         const m = found.misorientation;
         const th = rot.norm(m);
         const u = if (th > 0) rot.scale(m, 1 / th) else rot.Vec3{ 0, 0, 0 };
-        self.events.log("frame of the stored orientations: {s}; {d} cells, median {d:.2}°, {d:.0} % within 2°, {d:.1}° under the next convention{s}; misorientation left {d:.2}° about ({d:.3}, {d:.3}, {d:.3}) (x, y, z: toward the detector, the tilt axis, out of the surface), changing {d:.2}° from the first row to the last and {d:.2}° from the first column to the last", .{ w.buffered(), found.cells, found.median_deg, 100 * found.within, found.runner_up_deg, if (holds) "; the exports take it" else "; not told clearly, the exports keep theirs", deg(th), u[0], u[1], u[2], deg(rot.norm(found.misorientation_rows)), deg(rot.norm(found.misorientation_cols)) });
+        self.events.log("frame of the stored orientations: {s}; {d} cells, median {d:.2}°, {d:.0} % within 2°, {d:.1}° under the next convention{s}; misorientation left {d:.2}° about ({d:.3}, {d:.3}, {d:.3}) (x, y, z: toward the detector, the tilt axis, out of the surface), changing {d:.2}° from the first row to the last and {d:.2}° from the first column to the last", .{ w.buffered(), found.cells, found.median_deg, 100 * found.within, found.runner_up_deg, if (holds) "; the .ctf and .h5oina take it" else "; not told clearly, the exports keep theirs", deg(th), u[0], u[1], u[2], deg(rot.norm(found.misorientation_rows)), deg(rot.norm(found.misorientation_cols)) });
         return .{ .found = found, .installed = holds };
     }
 

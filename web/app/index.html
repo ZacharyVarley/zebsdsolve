@@ -199,15 +199,15 @@
           </details>
           <h4>Export</h4>
           <div class="row">
-            <select id="frame-pick" title="The reference frame convention orientations are written in: the engine's own (kikuchipy's: x on the surface toward the detector, z out of it, the masters' crystal axes), or the one the scan file's stored orientations were found in after indexing. The misorientation left between those and these results is shown, never applied. File › View conventions draws them.">
+            <select id="frame-pick" title="The reference frame convention the .ctf and .h5oina are written in (the .ang and .h5 are always the engine's): the engine's own (kikuchipy's: x on the surface toward the detector, z out of it, the masters' crystal axes), or the one the scan file's stored orientations were found in after indexing. The misorientation left between those and these results is shown, never applied. File › View conventions draws them.">
               <option value="engine">frame: engine (kikuchipy)</option>
               <option value="file" disabled>frame: file's</option>
             </select>
           </div>
           <dl class="kv" id="frame-readout"></dl>
           <div class="row">
-            <button type="button" class="needs-results" id="btn-ang" title="EDAX .ang: Bunge angles in the frame above, each orientation's representative in its phase's fundamental zone; the region of interest's cells"><svg><use href="#i-down"/></svg>.ang</button>
-            <button type="button" class="needs-results" id="btn-ctf" title="Oxford .ctf: Bunge angles as for the .ang, with each phase's lattice"><svg><use href="#i-down"/></svg>.ctf</button>
+            <button type="button" class="needs-results" id="btn-ang" title="EDAX .ang: Bunge angles in the engine's frame, each orientation's representative in its phase's fundamental zone; the region of interest's cells"><svg><use href="#i-down"/></svg>.ang</button>
+            <button type="button" class="needs-results" id="btn-ctf" title="Oxford .ctf: Bunge angles in the frame above, crystal axes X ∥ a*, Z ∥ c, with each phase's lattice"><svg><use href="#i-down"/></svg>.ctf</button>
             <button type="button" class="needs-results" id="btn-h5" title="kikuchipy h5ebsd (Jackson et al. 2014, in kikuchipy's layout; kikuchipy.load reads it): every pattern as the scan stores it; the results as an orix crystal map, Bunge angles in kikuchipy's frame whatever the frame above, scores the NCC (then nmi and z), phase −1 where none was indexed; the detector with each pattern's pattern centre (Bruker's convention) and its tilt, azimuthal and twist; the static background the file stores"><svg><use href="#i-down"/></svg>.h5</button>
             <div class="menu" id="export-more">
               <button type="button" id="btn-export-more" aria-haspopup="menu" aria-expanded="false" aria-controls="export-more-list" title="Other formats">other<svg class="caret"><use href="#i-caret"/></svg></button>
