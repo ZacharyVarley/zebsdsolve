@@ -503,9 +503,12 @@ pub const Results = struct {
     sweep: []i32 = &.{},
     /// whether the stored match's refinement had settled
     settled: []bool = &.{},
-    /// the geometry and the phases the results were indexed under (Engine.resultsKey; 0:
-    /// none): an index run under others replaces them rather than adding to them
+    /// the geometry, the scan's signs and the phases the results were indexed under
+    /// (Engine.resultsKey; 0: none): an index run under others replaces them rather than adding to them
     key: u64 = 0,
+    /// that geometry, and the scan's signs then (Engine.resultsGeometry, resultsSigns)
+    geo: Geometry = .{},
+    signs: [2]i32 = .{ 1, 1 },
 
     fn resize(self: *Results, gpa: Allocator, n: usize) !void {
         self.free(gpa);
@@ -1941,11 +1944,15 @@ pub const Engine = struct {
 
     /// The detector's position for a cell under `geo`, in a level's pixels.
     pub fn placeOf(self: *const Engine, geo: *const Geometry, cell: u64, lv: Level) !rot.Vec3 {
+        return self.placeWithSigns(geo, cell, lv, self.scanSigns());
+    }
+
+    /// `placeOf` with the scan's signs given.
+    pub fn placeWithSigns(self: *const Engine, geo: *const Geometry, cell: u64, lv: Level, signs: [2]i32) !rot.Vec3 {
         const i = try self.info();
         const sz = try self.sizeOf(lv);
         const row: f64 = @floatFromInt(cell / i.cols);
         const col: f64 = @floatFromInt(cell % i.cols);
-        const signs = self.scanSigns();
         return geo.positionFor(row, col, 0.5 * @as(f64, @floatFromInt(i.rows - 1)), 0.5 * @as(f64, @floatFromInt(i.cols - 1)), signs[0], signs[1], self.binOf(lv), sz[0], sz[1]);
     }
 
@@ -2986,10 +2993,23 @@ pub const Engine = struct {
         return cells;
     }
 
-    /// What the exports label every result with: the geometry and the phases (never zero).
+    /// The geometry the map's results were indexed under, which the exports write beside them:
+    /// the geometry set may have changed since. With no results, the geometry set.
+    pub fn resultsGeometry(self: *const Engine) *const Geometry {
+        return if (self.res.key != 0) &self.res.geo else &self.geo;
+    }
+
+    /// The scan's signs the map's results were indexed under (as resultsGeometry).
+    pub fn resultsSigns(self: *const Engine) [2]i32 {
+        return if (self.res.key != 0) self.res.signs else self.scanSigns();
+    }
+
+    /// What the exports label every result with: the geometry, the scan's signs and the phases
+    /// (never zero).
     fn resultsKey(self: *const Engine) u64 {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.asBytes(&self.geo));
+        h.update(std.mem.asBytes(&self.scanSigns()));
         for (self.phases.items) |*p| h.update(std.mem.asBytes(&p.id));
         return h.final() | 1;
     }
@@ -3001,9 +3021,11 @@ pub const Engine = struct {
         const key = self.resultsKey();
         if (self.res.key != 0 and self.res.key != key) {
             self.res.clear();
-            self.events.log("index: the geometry or the phases differ from those the map was indexed under: its results are replaced", .{});
+            self.events.log("index: the geometry, the scan's signs or the phases differ from those the map was indexed under: its results are replaced", .{});
         }
         self.res.key = key;
+        self.res.geo = self.geo;
+        self.res.signs = self.scanSigns();
         const cells = try self.regionCells();
         self.gpa.free(self.index_cells);
         self.index_cells = cells;

@@ -260,7 +260,8 @@ pub fn head(e: *Engine) ![]u8 {
     _ = try file.deferred(try file.group(ebsd, "Data"), "patterns", ptype, &pdims);
 
     // the map's coordinates: in micrometres, or as an uncalibrated scan in pixels of the map
-    const g = &e.geo;
+    const g = e.resultsGeometry();
+    const signs = e.resultsSigns();
     const known = g.step_x_um > 0 and g.step_y_um > 0;
     const dx: f64 = if (known) g.step_x_um else 1;
     const dy: f64 = if (known) g.step_y_um else 1;
@@ -353,7 +354,7 @@ pub fn head(e: *Engine) ![]u8 {
         const R = g.rotation();
         const sz = try e.sizeOf(.full);
         for (0..nn) |k| {
-            const pc = Geometry.pcOf(R, try e.placeOf(g, k, .full), sz[0], sz[1]);
+            const pc = Geometry.pcOf(R, try e.placeWithSigns(g, k, .full, signs), sz[0], sz[1]);
             for (0..3) |c| pcs[c * nn + k] = pc[c];
         }
         const map_n = [_]u64{ i.rows, i.cols };
