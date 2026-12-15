@@ -158,7 +158,7 @@ pub fn exportText(e: *Engine, kind: u32) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     const w = &out.writer;
-    const g = &e.geo;
+    const g = e.resultsGeometry();
     const n_ph = e.phases.items.len;
     const ratio = @as(f64, @floatFromInt(i.pat_w)) / @as(f64, @floatFromInt(i.pat_h));
     switch (kind) {

@@ -259,6 +259,8 @@ pub fn write(e: *Engine) ![]u8 {
     const info = s.info;
     const n: usize = @as(usize, info.rows) * info.cols;
     if (e.res.phase.len != n) return error.NoResults;
+    const geo = e.resultsGeometry();
+    const signs = e.resultsSigns();
     // the convention: found from the acquisition's own orientations unless one is set (what the
     // file's angles mean is the acquisition's, and nothing else says it)
     if (e.convention.isEngine()) {
@@ -353,14 +355,13 @@ pub fn write(e: *Engine) ![]u8 {
     try putAttrs(&out, gpa, try out.dataset(data, "Error", .{ .dtype = W.Type.u8_, .dims = &cells, .bytes = err }), copy.kept.get("Error"));
     // each cell's pattern centre as the geometry has the beam there, in Oxford's convention
     {
-        const geo = e.geo;
         const R = geo.rotation();
         const sz = try e.sizeOf(.full);
         const ratio = sz[0] / sz[1];
         const pcs = try gpa.alloc(f32, 3 * n);
         defer gpa.free(pcs);
         for (0..n) |i| {
-            const pc = Geometry.pcOf(R, try e.placeOf(&geo, i, .full), sz[0], sz[1]);
+            const pc = Geometry.pcOf(R, try e.placeWithSigns(geo, i, .full, signs), sz[0], sz[1]);
             pcs[i] = @floatCast(pc[0]);
             pcs[n + i] = @floatCast((1 - pc[1]) * ratio);
             pcs[2 * n + i] = @floatCast(pc[2] * ratio);
@@ -384,7 +385,7 @@ pub fn write(e: *Engine) ![]u8 {
         if (!radians) continue;
         const kept = try out.dataset(original, l.name, v.*);
         for (l.node.attrs.items) |a| try out.attributeStored(kept, a.name, a.value);
-        const vals: [3]f64 = if (is_euler) scan_mod.oxfordDetectorEuler(e.geo.rotUntilted()) else .{ std.math.degreesToRadians(e.geo.sample_tilt_deg), 0, 0 };
+        const vals: [3]f64 = if (is_euler) scan_mod.oxfordDetectorEuler(geo.rotUntilted()) else .{ std.math.degreesToRadians(geo.sample_tilt_deg), 0, 0 };
         const bytes = try out.arena.allocator().alloc(u8, v.bytes.len);
         for (0..count) |k| {
             if (v.dtype.size == 4) std.mem.writeInt(u32, bytes[4 * k ..][0..4], @bitCast(@as(f32, @floatCast(vals[k]))), .little) else std.mem.writeInt(u64, bytes[8 * k ..][0..8], @bitCast(vals[k]), .little);
@@ -414,12 +415,12 @@ pub fn write(e: *Engine) ![]u8 {
     _ = try out.dataset(z, "NMI", .{ .dtype = W.Type.f32_, .dims = &cells, .bytes = std.mem.sliceAsBytes(e.res.nmi) });
     _ = try out.dataset(z, "Z", .{ .dtype = W.Type.f32_, .dims = &cells, .bytes = std.mem.sliceAsBytes(e.res.z) });
     _ = try out.dataset(z, "Sweep", .{ .dtype = W.Type.i32_, .dims = &cells, .bytes = std.mem.sliceAsBytes(e.res.sweep) });
-    const pc = [_]f64{ e.geo.pc[0], e.geo.pc[1], e.geo.pc[2] };
+    const pc = [_]f64{ geo.pc[0], geo.pc[1], geo.pc[2] };
     const three = [_]u64{3};
     _ = try out.dataset(z, "Pattern Centre", .{ .dtype = W.Type.f64_, .dims = &three, .bytes = std.mem.sliceAsBytes(&pc) });
-    if (e.geo.plane_kind != 0) {
+    if (geo.plane_kind != 0) {
         const four3 = [_]u64{ 4, 3 };
-        _ = try out.dataset(z, "Plane", .{ .dtype = W.Type.f64_, .dims = &four3, .bytes = std.mem.sliceAsBytes(&e.geo.plane) });
+        _ = try out.dataset(z, "Plane", .{ .dtype = W.Type.f64_, .dims = &four3, .bytes = std.mem.sliceAsBytes(&geo.plane) });
     }
     _ = try out.text(z, "Left Out", copy.omitted.items);
     return out.bytes(gpa);

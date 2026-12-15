@@ -347,6 +347,50 @@ class StoredOrientations(unittest.TestCase):
         finally:
             s.close()
 
+    def test_exports_keep_the_indexed_geometry(self):
+        """A geometry or scan signs changed after indexing reach no export until the map is
+        indexed again."""
+        def stored(v):
+            a = v[()]
+            return a if not isinstance(a, np.ndarray) else a.tolist() if v.dtype.hasobject else a.tobytes()
+
+        def exported(s, name):
+            out = {}
+            for ext in ("ang", "ctf", "h5", "h5oina"):
+                path = Path(self.tmp.name) / f"{name}.{ext}"
+                s.export(path)
+                if ext in ("ang", "ctf"):
+                    out[ext] = path.read_bytes()
+                    continue
+                with h5py.File(path, "r") as f:
+                    f.visititems(lambda k, v: out.__setitem__(f"{ext}:{k}", stored(v)) if isinstance(v, h5py.Dataset) else None)
+            return out
+
+        s = Solver()
+        try:
+            s.open(self.write("oxford", "kept"))
+            s.add_phase(NI)
+            s.add_phase(GAN)
+            s.set_geometry(**self.geometry)
+            s.index()
+            s.identify_frame()  # (its convention in use from here on, as the .h5oina's export may leave it)
+            before = exported(s, "before")
+            s.set_geometry(pc=(0.47, 0.27, 0.55), detector_tilt_deg=3.0, sample_tilt_deg=65.0)
+            s.configure(scan_x_sign=-s.settings["scan_x_sign"])
+            after = exported(s, "after")
+            self.assertEqual(before.keys(), after.keys())
+            self.assertEqual([k for k in before if before[k] != after[k]], [])
+            s.index()
+            again = exported(s, "again")
+            for k in ("ang", "ctf", "h5oina:1/EBSD/Data/Pattern Center X", "h5oina:1/EBSD/Header/Detector Orientation Euler", "h5oina:zebsdsolve/Pattern Centre"):
+                self.assertNotEqual(before[k], again[k], k)
+            # regions indexed under other signs replace the map's results
+            s.configure(scan_x_sign=-s.settings["scan_x_sign"], roi_x=0, roi_y=0, roi_w=3, roi_h=3)
+            s.index()
+            self.assertLessEqual(int((s.results()["phase"] >= 0).sum()), 9)
+        finally:
+            s.close()
+
     def test_oxford_scan_turn(self):
         """Which way the beam went: unturned (Scanning Rotation Angle 0) the other way from a
         half turn, as #13 found Oxford's files; the file's own pattern centres, where they
